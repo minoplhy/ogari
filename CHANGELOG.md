@@ -4,7 +4,20 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Security
+- **Public files no longer reveal the uploader's file name.** The object's
+  `Content-Disposition` used the original name; it now uses the generated name everywhere
+  (uploads, direct uploads, quarantine moves, import). Renaming a file is private to the
+  dashboard and no longer touches the object. Objects uploaded before this change keep
+  their old header until re-uploaded.
+- **Photo metadata is stripped** (`OGARI_STRIP_METADATA`, on by default): EXIF, XMP,
+  IPTC, comments and PNG text chunks are removed losslessly from JPEG, PNG and WebP,
+  keeping only orientation and the ICC profile. Direct uploads are cleaned in the browser
+  (`strip.js`, byte-identical to the server). Broken files claiming to be these formats
+  are refused (`400 bad_image`).
+
 ### Added
+- Thumbnails honour EXIF orientation (phone photos are no longer sideways).
 - Edit files from the dashboard (and API): rename the download name, regenerate the
   thumbnail, and for admins quarantine or release. Moves are crash-safe.
 - `-ffmpeg` image variant (`latest-ffmpeg`, `dev-ffmpeg`, …): thumbnails for video, AVIF,

@@ -51,7 +51,13 @@ fn rename_quarantine_and_regenerate() {
     let first_thumb = thumb_key_of(&app, &name).unwrap();
     assert!(is_current(&first_thumb));
 
-    // Rename: listing, download name in the bucket, CDN purge; the link is unchanged.
+    // The public object never carries the uploader's file name.
+    let public_cd = format!("inline; filename=\"{name}\"");
+    let obj = app.s3.get(&name).unwrap();
+    assert_eq!(obj.content_disposition.as_deref(), Some(public_cd.as_str()));
+
+    // Rename: private to the dashboard; the object, its metadata and the link are untouched.
+    let before = hits.hits.lock().unwrap().len();
     let r = admin.json(
         "PATCH",
         &format!("api/files/{name}"),
@@ -61,22 +67,10 @@ fn rename_quarantine_and_regenerate() {
     assert_eq!(r.json()["original"], "Holiday cat.png");
     assert_eq!(r.json()["url"], format!("https://cdn.example/{name}"));
     let obj = app.s3.get(&name).unwrap();
-    assert!(
-        obj.content_disposition
-            .as_deref()
-            .unwrap()
-            .contains("Holiday cat.png"),
-        "{:?}",
-        obj.content_disposition
-    );
+    assert_eq!(obj.content_disposition.as_deref(), Some(public_cd.as_str()));
     assert_eq!(obj.content_type, "image/png");
-    assert!(eventually(|| {
-        hits.hits
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|h| h.body.contains(&format!("https://cdn.example/{name}")))
-    }));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(hits.hits.lock().unwrap().len(), before, "no purge needed");
     assert_eq!(
         admin
             .json(
@@ -143,7 +137,11 @@ fn rename_quarantine_and_regenerate() {
     assert_eq!(r.status, 200, "{}", r.text());
     assert!(r.json()["warning"].as_str().unwrap().contains("public"));
     assert!(app.s3.get(&name).is_none());
-    assert!(app.s3.get(&format!("quarantine/{name}")).is_some());
+    let moved = app.s3.get(&format!("quarantine/{name}")).unwrap();
+    assert_eq!(
+        moved.content_disposition.as_deref(),
+        Some(public_cd.as_str())
+    );
     assert!(!app.data_dir.join(&second_thumb).exists());
     assert_eq!(admin.get(&second_thumb).status, 404);
     assert_eq!(admin.get(&name).status, 404, "no legacy redirect");

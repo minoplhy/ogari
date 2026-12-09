@@ -28,15 +28,33 @@ fn devserver() {
         std::thread::sleep(Duration::from_millis(200));
     }
     // report what the bucket saw, for the browser script's caller
+    let objects: Vec<serde_json::Value> = app
+        .s3
+        .objects
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(k, o)| {
+            let leaks = [&b"GPS"[..], b"Bob", b"xmpmeta", b"secret"]
+                .iter()
+                .any(|n| o.data.windows(n.len()).any(|w| w == *n));
+            serde_json::json!({
+                "key": k,
+                "sha256": ogari::util::sha256_hex(&o.data),
+                "leaks": leaks,
+                "disposition": o.content_disposition,
+            })
+        })
+        .collect();
     std::fs::write(
         dir.join("report"),
-        format!(
-            "presigned_ok={} presigned_refused={} objects={} open_uploads={}",
-            app.s3.presigned_ok.load(Ordering::SeqCst),
-            app.s3.presigned_refused.load(Ordering::SeqCst),
-            app.s3.objects.lock().unwrap().len(),
-            app.s3.open_uploads()
-        ),
+        serde_json::json!({
+            "presigned_ok": app.s3.presigned_ok.load(Ordering::SeqCst),
+            "presigned_refused": app.s3.presigned_refused.load(Ordering::SeqCst),
+            "open_uploads": app.s3.open_uploads(),
+            "objects": objects,
+        })
+        .to_string(),
     )
     .unwrap();
 }

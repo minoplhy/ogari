@@ -16,5 +16,6 @@ mod edit;
 mod flows;
 mod import;
 mod oidc;
+mod privacy;
 mod reconcile;
 mod subpath;

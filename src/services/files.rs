@@ -169,17 +169,18 @@ async fn editable(state: &State, actor: &User, name: &str) -> AppResult<FileRec>
     Ok(f)
 }
 
-/// Object metadata for a stored file (type as recorded, immutable cache, download name).
-fn meta_for(f: &FileRec, original: &str) -> ObjectMeta {
+/// Object metadata for a stored file: type as recorded, immutable cache, and the
+/// **public** name as download name (the original name stays private).
+fn meta_for(f: &FileRec) -> ObjectMeta {
     ObjectMeta {
         content_type: f.content_type.clone(),
         cache_control: Some(IMMUTABLE.into()),
-        content_disposition: Some(content_type::content_disposition(original)),
+        content_disposition: Some(content_type::content_disposition(&f.name)),
     }
 }
 
-/// Rename a file's display (download) name. The public link does not change; the
-/// object's `Content-Disposition` is rewritten and the cached copy purged.
+/// Rename a file's display name. Private: it lives in the database and the dashboard
+/// only; the public object and its link are not touched.
 pub async fn rename(
     state: &State,
     actor: &User,
@@ -195,17 +196,10 @@ pub async fn rename(
         ));
     }
     if clean != f.original {
-        let (bucket, key, meta) = (
-            state.bucket.clone(),
-            f.object_key.clone(),
-            meta_for(&f, &clean),
-        );
-        web::block(move || bucket.copy_replace_meta(&key, &meta)).await??;
         state
             .db
             .file_set_original(f.name.clone(), clean.clone())
             .await?;
-        state.purge_later(vec![state.cfg.file_url(&f.object_key)]);
         log::info!("{} renamed {} to {clean:?}", actor.username, f.name);
     }
     let f = state
@@ -260,12 +254,7 @@ pub async fn set_quarantine(
         }
         Err(e) => return Err(e.into()),
     };
-    let (bucket, s2, d2, meta) = (
-        state.bucket.clone(),
-        src.clone(),
-        dst.clone(),
-        meta_for(&f, &f.original),
-    );
+    let (bucket, s2, d2, meta) = (state.bucket.clone(), src.clone(), dst.clone(), meta_for(&f));
     if let Err(e) = web::block(move || bucket.copy_object(&s2, &d2, &meta)).await? {
         state.db.pending_remove(op).await?;
         return Err(e.into());

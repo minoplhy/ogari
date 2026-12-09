@@ -189,6 +189,8 @@ pub struct Config {
     pub thumbnails: bool,
     pub thumb_storage: ThumbStore,
     pub upload_mode: UploadMode,
+    /// Remove EXIF/XMP/IPTC from JPEG, PNG and WebP uploads (orientation and ICC kept).
+    pub strip_metadata: bool,
     pub csp: CspMode,
     /// Extra `connect-src` origins for the built-in CSP.
     pub csp_connect_extra: Vec<String>,
@@ -373,6 +375,7 @@ impl Config {
             thumbnails: env.bool("THUMBNAILS", true)?,
             thumb_storage,
             upload_mode,
+            strip_metadata: env.bool("STRIP_METADATA", true)?,
             csp: match env.opt("CSP") {
                 None => CspMode::Off,
                 Some(v)

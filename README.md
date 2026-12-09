@@ -90,6 +90,11 @@ lists them all with defaults. The important ones:
 - Sessions: random token in an `HttpOnly`, `SameSite=Lax`, `Secure` (`__Host-`/`__Secure-`)
   cookie scoped to the mount path; state-changing requests need a CSRF header **and** a
   matching `Origin`. Login and OIDC callbacks are rate limited per IP and per user.
+- Public files reveal nothing about the uploader: the download name is the generated name
+  (the original file name stays private in the dashboard), and photo metadata (EXIF, XMP,
+  IPTC: GPS, device serials, timestamps, author) is stripped losslessly from JPEG, PNG and
+  WebP, keeping only orientation and colour profile (`OGARI_STRIP_METADATA`). Direct
+  uploads are cleaned in the browser with byte-identical results.
 - Uploaded HTML/SVG/XML/JS/CSS is stored as `text/plain`, so nothing can execute from your
   public domain. Also add the response headers from [docs/deploy.md](docs/deploy.md) on
   whatever serves `PUBLIC_URL`.

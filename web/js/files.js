@@ -148,7 +148,7 @@
     editor.replaceChildren(el('div', { class: 'editor-body' },
       el('h2', { text: 'Edit file' }),
       el('p', { class: 'muted small mono', text: f.name }),
-      el('label', { class: 'small muted', text: 'Display / download name (the link stays the same)' }),
+      el('label', { class: 'small muted', text: 'Display name (private: only you see it; the public file keeps its generated name)' }),
       form,
       actions,
       el('div', { class: 'row end' }, el('button', { class: 'ghost', type: 'button', text: 'Close', onclick: () => editor.close() }))));
@@ -178,6 +178,26 @@
   let direct = me.uploadMode === 'direct' && me.directReady;
   let fallbackShown = false;
   const FALLBACK = new Error('fallback');
+  // This one file goes through the server (which strips it), without disabling direct mode.
+  const VIA_SERVER = new Error('via-server');
+  document.getElementById('privacy').hidden = !me.stripMetadata;
+
+  // Strip image metadata in the browser before a direct upload (same result as the
+  // server). Huge images are left to the server, which streams instead of buffering.
+  const STRIP_IN_BROWSER_MAX = 512 * 1024 * 1024;
+  async function cleaned(file) {
+    if (!me.stripMetadata || !globalThis.OGARI_STRIP) return file;
+    const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+    if (!OGARI_STRIP.detect(head)) return file;
+    if (file.size > STRIP_IN_BROWSER_MAX) throw VIA_SERVER;
+    let out;
+    try {
+      out = OGARI_STRIP.strip(new Uint8Array(await file.arrayBuffer()));
+    } catch (_) {
+      throw VIA_SERVER; // broken image: let the server decide (it rejects or strips)
+    }
+    return out ? new File([out], file.name, { type: file.type, lastModified: file.lastModified }) : file;
+  }
   const active = new Set();
 
   function useServer() {
@@ -232,7 +252,8 @@
     throw new Error((r.data && r.data.error && r.data.error.message) || ('failed (HTTP ' + r.status + ')'));
   }
 
-  async function viaBucket(file, ui) {
+  async function viaBucket(original, ui) {
+    const file = await cleaned(original);
     let init;
     try {
       init = await api('POST', 'api/files/direct', { name: file.name || 'pasted', size: file.size, type: file.type || null });
@@ -302,8 +323,8 @@
     try {
       if (direct) {
         try { ui.done(await viaBucket(file, ui)); return; } catch (e) {
-          if (e !== FALLBACK) throw e;
-          useServer();
+          if (e === FALLBACK) useServer();
+          else if (e !== VIA_SERVER) throw e;
         }
       }
       ui.done(await viaServer(file, ui));

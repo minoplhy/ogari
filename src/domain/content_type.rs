@@ -127,6 +127,9 @@ pub fn ffmpeg_thumbnail(ct: &str) -> bool {
 }
 
 /// `Content-Disposition: inline` with the original name (RFC 6266 + RFC 5987).
+///
+/// Always called with the **public (generated) name**, never the uploader's original
+/// file name: the original stays private in the dashboard.
 pub fn content_disposition(original: &str) -> String {
     let ascii: String = original
         .chars()
@@ -146,7 +149,12 @@ pub fn content_disposition(original: &str) -> String {
             encoded.push_str(&format!("%{b:02X}"));
         }
     }
-    format!("inline; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+    if ascii == original {
+        // Plain ASCII (always the case for generated names): no encoded variant needed.
+        format!("inline; filename=\"{ascii}\"")
+    } else {
+        format!("inline; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+    }
 }
 
 #[cfg(test)]
@@ -210,5 +218,9 @@ mod tests {
             "inline; filename=\"a _b_.txt\"; filename*=UTF-8''a%20%22b%22.txt"
         );
         assert!(content_disposition("ภาพ.jpg").contains("filename*=UTF-8''%E0%B8%A0"));
+        assert_eq!(
+            content_disposition("aB3xQ9.png"),
+            "inline; filename=\"aB3xQ9.png\""
+        );
     }
 }

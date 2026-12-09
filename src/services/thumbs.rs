@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use actix_web::web;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageReader, Limits, Rgb, RgbImage};
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits, Rgb, RgbImage};
 use tokio::sync::mpsc;
 
 use super::{IMMUTABLE, State};
@@ -290,7 +290,13 @@ fn render_native(source: &Path, max_alloc: u64) -> Result<Vec<u8>, String> {
     limits.max_image_width = Some(20_000);
     limits.max_image_height = Some(20_000);
     reader.limits(limits);
-    let img = reader.decode().map_err(|e| e.to_string())?;
+    // Honour the EXIF orientation, so phone photos are thumbnailed upright.
+    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    img.apply_orientation(orientation);
     encode_jpeg(&crop_to_tile(&img))
 }
 
@@ -573,6 +579,22 @@ mod tests {
         let bad = dir.join("bad.png");
         std::fs::write(&bad, b"not an image").unwrap();
         assert!(render_native(&bad, 256 << 20).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn thumbnails_follow_exif_orientation() {
+        let dir =
+            std::env::temp_dir().join(format!("ogari-or-{}", crate::util::random_alnum(8, false)));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 64×48 source with orientation 6 (rotate 90°): upright it is 48×64 → crop 48×36.
+        let src = dir.join("o.jpg");
+        std::fs::write(&src, crate::services::metadata::tests::sensitive_jpeg(6)).unwrap();
+        let t = image::load_from_memory(&render_native(&src, 256 << 20).unwrap()).unwrap();
+        assert_eq!((t.width(), t.height()), (48, 36));
+        std::fs::write(&src, crate::services::metadata::tests::sensitive_jpeg(1)).unwrap();
+        let t = image::load_from_memory(&render_native(&src, 256 << 20).unwrap()).unwrap();
+        assert_eq!((t.width(), t.height()), (64, 48));
         let _ = std::fs::remove_dir_all(dir);
     }
 

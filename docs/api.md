@@ -18,7 +18,7 @@ All paths are relative to `OGARI_BASE_URL` (e.g. `https://cbs.example.com/api/fi
 | `GET /api/files?page&per_page&q&all=1` | Your files (`all=1`: everyone's, admins only). |
 | `DELETE /api/files/{name}` | Owner or admin. |
 | `POST /api/files/delete` | `{"names": [...]}` (max 500) → `{deleted, failed}`. |
-| `PATCH /api/files/{name}` | `{"original": "new name.png"}`: rename the display/download name. The link doesn't change. |
+| `PATCH /api/files/{name}` | `{"original": "new name.png"}`: rename the **private** display name (dashboard and API only). The public file and its link keep the generated name. |
 | `POST /api/files/{name}/thumbnail` | Regenerate the thumbnail → `202 {queued, thumbnailUrl}`. `400 not_thumbnailable` if the type needs ffmpeg. |
 | `POST /api/files/{name}/quarantine` | Admins only: move the file to `quarantine/<name>`, hidden from its owner and from old links. |
 | `POST /api/files/{name}/unquarantine` | Admins only: move it back. |

@@ -24,6 +24,7 @@ pub async fn me(a: Auth, s: web::Data<State>) -> AppResult<HttpResponse> {
         "quota": { "limit": effective_limit(a.user.quota_bytes, s.cfg.default_quota), "used": used },
         "maxUpload": s.cfg.max_upload_bytes,
         "uploadMode": s.cfg.upload_mode.as_str(),
+        "stripMetadata": s.cfg.strip_metadata,
         // Unknown (check pending) counts as ready: the browser falls back if it fails.
         "directReady": s.cfg.upload_mode == UploadMode::Direct
             && direct::cors_status(&s).problem().is_none(),

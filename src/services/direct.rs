@@ -182,12 +182,13 @@ pub async fn init(
     let original = naming::sanitize_original(original);
     let ext = naming::clean_extension(&original);
     let ctype = content_type::effective(declared_type, ext.as_deref());
+    let (name, op) = uploads::reserve_name(state, &original, "direct").await?;
     let meta = ObjectMeta {
         content_type: ctype.clone(),
         cache_control: Some(IMMUTABLE.into()),
-        content_disposition: Some(content_type::content_disposition(&original)),
+        // The public name only: the original file name never reaches the bucket.
+        content_disposition: Some(content_type::content_disposition(&name)),
     };
-    let (name, op) = uploads::reserve_name(state, &original, "direct").await?;
     let ttl = state.cfg.direct_url_ttl;
     let expires_at = now() + ttl as i64;
     let id = random_alnum(32, true);

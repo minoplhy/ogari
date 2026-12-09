@@ -103,6 +103,21 @@ sends `POST <OGARI_CDN_PURGE_URL>` with `{"urls": ["https://share.example.com/aB
 and `Authorization: Bearer <OGARI_CDN_PURGE_TOKEN>`. A few lines of script can forward that
 to any provider's API. Purges are best effort: failures are logged and never block a delete.
 
+### Privacy of public files
+
+- **File names:** the public object's download name is always the generated name
+  (`aB3xQ9.png`). The uploader's original file name is kept privately, for the dashboard
+  only, and can be changed in the Edit dialog without touching the public file.
+- **Photo metadata:** with `OGARI_STRIP_METADATA=true` (the default), EXIF, XMP, IPTC,
+  comments and PNG text chunks are removed from JPEG, PNG and WebP uploads. This is
+  lossless: the pixels are untouched. Orientation (so photos aren't sideways) and the ICC
+  colour profile are kept. Dashboard direct uploads are cleaned in the browser, with
+  output byte-identical to the server's. A file that claims to be one of these formats but
+  can't be parsed is refused, never stored as-is.
+- **Not stripped:** GIF, HEIC/HEIF, AVIF, TIFF and video are stored as uploaded.
+- **Files uploaded before this change** keep their metadata and their original-name
+  `Content-Disposition` until they are re-uploaded. No automatic rewrite is done.
+
 ### Thumbnails
 
 Thumbnails are 360×270 progressive JPEGs, cropped to the dashboard tile's 4:3 shape. Each

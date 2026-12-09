@@ -238,11 +238,12 @@ fn read_source(path: &Path) -> Result<V6Data, String> {
     })
 }
 
-fn meta_for(ct: &str, original: &str) -> ObjectMeta {
+/// Metadata for objects the importer writes: the public name as download name.
+fn meta_for(ct: &str, public_name: &str) -> ObjectMeta {
     ObjectMeta {
         content_type: ct.to_string(),
         cache_control: Some(IMMUTABLE.into()),
-        content_disposition: Some(content_type::content_disposition(original)),
+        content_disposition: Some(content_type::content_disposition(public_name)),
     }
 }
 
@@ -424,7 +425,7 @@ pub async fn import(state: &State, source: &Path, opts: &Options) -> Result<Repo
                         if !opts.dry_run {
                             let len = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
                             let b = state.bucket.clone();
-                            let (k, m) = (key.clone(), meta_for(&safe_ct, &original));
+                            let (k, m) = (key.clone(), meta_for(&safe_ct, &f.name));
                             let (threshold, part) =
                                 (state.cfg.multipart_threshold, state.cfg.part_size);
                             web::block(move || {
@@ -454,7 +455,7 @@ pub async fn import(state: &State, source: &Path, opts: &Options) -> Result<Repo
         if opts.fix_content_types && content_type::is_dangerous(&f.content_type) {
             if !opts.dry_run {
                 let b = state.bucket.clone();
-                let (k, m) = (key.clone(), meta_for(&safe_ct, &original));
+                let (k, m) = (key.clone(), meta_for(&safe_ct, &f.name));
                 web::block(move || b.copy_replace_meta(&k, &m))
                     .await
                     .map_err(|e| e.to_string())?

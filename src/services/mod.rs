@@ -7,6 +7,7 @@ pub mod direct;
 pub mod files;
 pub mod limiter;
 pub mod links;
+pub mod metadata;
 pub mod oidc;
 pub mod quota;
 pub mod reconcile;

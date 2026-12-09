@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use actix_web::web;
 use serde::Serialize;
 
+use super::metadata;
 use super::thumbs::{self, ThumbJob, ThumbSource, ThumbStore};
 use super::{IMMUTABLE, State};
 use crate::db::{DbError, NewFile, User};
@@ -117,6 +118,11 @@ pub async fn store(
     sp: Spooled,
     reservation: Reservation,
 ) -> AppResult<Stored> {
+    let sp = if state.cfg.strip_metadata {
+        strip_metadata(state, sp).await?
+    } else {
+        sp
+    };
     let original = naming::sanitize_original(&sp.original);
     let ext = naming::clean_extension(&original);
     let ctype = content_type::effective(sp.declared_type.as_deref(), ext.as_deref());
@@ -125,7 +131,8 @@ pub async fn store(
     let meta = ObjectMeta {
         content_type: ctype.clone(),
         cache_control: Some(IMMUTABLE.into()),
-        content_disposition: Some(content_type::content_disposition(&original)),
+        // The public name only: the original file name never reaches the bucket.
+        content_disposition: Some(content_type::content_disposition(&name)),
     };
     let bucket = state.bucket.clone();
     let (key, path, size) = (name.clone(), sp.temp.path().to_path_buf(), sp.size);
@@ -265,6 +272,49 @@ pub(crate) fn parse_thumb_ref(r: &str) -> (String, ThumbStore) {
         ),
         _ => (r.to_string(), ThumbStore::S3),
     }
+}
+
+/// Remove image metadata from a spooled upload (JPEG/PNG/WebP; other files unchanged).
+/// Size and SHA-256 are recomputed for the cleaned bytes.
+async fn strip_metadata(state: &State, sp: Spooled) -> AppResult<Spooled> {
+    let src = sp.temp.path().to_path_buf();
+    let dst = TempFile::new(
+        state
+            .cfg
+            .tmp_dir()
+            .join(format!("strip-{}", crate::util::random_alnum(16, false))),
+    );
+    let dst_path = dst.path().to_path_buf();
+    let res = web::block(move || {
+        let kind = metadata::strip_file(&src, &dst_path)?;
+        if kind.is_none() {
+            return Ok(None);
+        }
+        let (size, sha) = hash_file(&dst_path).map_err(metadata::BadImage::from)?;
+        Ok::<_, metadata::BadImage>(Some((size, sha)))
+    })
+    .await?;
+    match res {
+        Ok(None) => Ok(sp),
+        Ok(Some((size, sha256))) => Ok(Spooled {
+            temp: dst,
+            size,
+            sha256,
+            ..sp
+        }),
+        Err(e) => Err(AppError::bad_request(
+            "bad_image",
+            format!("the image could not be processed: {e}"),
+        )),
+    }
+}
+
+fn hash_file(path: &Path) -> std::io::Result<(u64, String)> {
+    use sha2::{Digest, Sha256};
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let n = std::io::copy(&mut f, &mut h)?;
+    Ok((n, crate::util::hex(&h.finalize())))
 }
 
 /// Finish or roll back operations interrupted by a crash or restart.

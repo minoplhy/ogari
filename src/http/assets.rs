@@ -22,6 +22,7 @@ embed! {
     "js/login.js" => "text/javascript; charset=utf-8",
     "js/password.js" => "text/javascript; charset=utf-8",
     "js/files.js" => "text/javascript; charset=utf-8",
+    "js/strip.js" => "text/javascript; charset=utf-8",
     "js/links.js" => "text/javascript; charset=utf-8",
     "js/account.js" => "text/javascript; charset=utf-8",
     "js/users.js" => "text/javascript; charset=utf-8",
