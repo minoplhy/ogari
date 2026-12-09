@@ -19,6 +19,63 @@ use crate::util::now;
 pub const REPORT_KEY: &str = "reconcile_report";
 /// Key prefixes left behind by chibisafe v7 migration attempts.
 pub const LEGACY_PREFIXES: &[&str] = &["chibisafe/", "chibisafe-test/"];
+/// Report group for chibisafe v7 uploads: `[<prefix>/]<ULID or UUID>/<name>`.
+pub const LEGACY_V7_ULID: &str = "<ULID>/ (chibisafe v7 uploads)";
+/// Report group for chibisafe v7 thumbnails stored in the bucket
+/// (`storeThumbnails`): `[<prefix>/]thumbnails/<id>/<version>.webp|webm`.
+pub const LEGACY_V7_THUMBS: &str = "thumbnails/ (chibisafe v7 thumbnails)";
+
+/// A ULID (26 chars, Crockford base32, first char 0–7). Upper case as generated, but
+/// lower case is accepted too.
+fn is_ulid(s: &str) -> bool {
+    s.len() == 26
+        && s.as_bytes()[0] <= b'7'
+        && s.bytes().all(|b| {
+            let b = b.to_ascii_uppercase();
+            b.is_ascii_digit() || (b.is_ascii_uppercase() && !b"ILOU".contains(&b))
+        })
+}
+
+/// A UUID in its 8-4-4-4-12 hex form (older chibisafe v7 builds).
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
+/// Which legacy group a key belongs to, if any. OGARI's own keys never match: its
+/// files sit at the bucket root and its thumbnails under `thumbs/`.
+pub fn legacy_group(key: &str) -> Option<&'static str> {
+    if let Some(p) = LEGACY_PREFIXES.iter().copied().find(|p| key.starts_with(p)) {
+        return Some(p);
+    }
+    let segs: Vec<&str> = key.split('/').collect();
+    let (file, dirs) = segs.split_last()?;
+    if file.is_empty() || dirs.is_empty() {
+        return None;
+    }
+    let id = |s: &str| is_ulid(s) || is_uuid(s);
+    // [<prefix>/]thumbnails/<id>/<version>.webp|webm
+    if dirs.len() >= 2
+        && dirs[dirs.len() - 2] == "thumbnails"
+        && id(dirs[dirs.len() - 1])
+        && Path::new(file)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("webp") || e.eq_ignore_ascii_case("webm"))
+    {
+        return Some(LEGACY_V7_THUMBS);
+    }
+    // [<prefix>/]<ULID|UUID>/<name>
+    if id(dirs[dirs.len() - 1]) {
+        return Some(LEGACY_V7_ULID);
+    }
+    None
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ObjectEntry {
@@ -181,7 +238,12 @@ pub async fn run(
             size: o.size,
             last_modified: o.last_modified.clone(),
         };
-        if let Some(p) = opts
+        if o.key.ends_with('/') && o.size == 0 {
+            // A "folder" placeholder (bucket web consoles create these), not a file.
+            *rep.ignored
+                .entry("(empty folder markers)".into())
+                .or_insert(0) += 1;
+        } else if let Some(p) = opts
             .ignore_prefixes
             .iter()
             .find(|p| o.key.starts_with(p.as_str()))
@@ -205,8 +267,8 @@ pub async fn run(
             }
         } else if o.key.starts_with("quarantine/") {
             rep.quarantine_unmapped.push(entry());
-        } else if let Some(p) = LEGACY_PREFIXES.iter().find(|p| o.key.starts_with(**p)) {
-            *rep.legacy.entry((*p).to_string()).or_insert(0) += 1;
+        } else if let Some(g) = legacy_group(&o.key) {
+            *rep.legacy.entry(g.to_string()).or_insert(0) += 1;
         } else {
             rep.orphans.push(entry());
         }
@@ -322,7 +384,7 @@ async fn repair(
             keys.extend(
                 all.into_iter()
                     .map(|o| o.key)
-                    .filter(|k| LEGACY_PREFIXES.iter().any(|p| k.starts_with(p)))
+                    .filter(|k| legacy_group(k).is_some())
                     .filter(|k| {
                         !opts
                             .ignore_prefixes
@@ -407,7 +469,7 @@ pub fn summary(rep: &Report) -> String {
     }
     for (p, n) in &rep.legacy {
         s.push_str(&format!(
-            "legacy {p}: {n} object(s) (old chibisafe v7 copies, safe to clean up)\n"
+            "legacy {p}: {n} object(s) (left over from chibisafe v7, safe to clean up)\n"
         ));
     }
     if let Some(v) = &rep.versions
@@ -434,4 +496,52 @@ pub fn summary(rep: &Report) -> String {
         "result: problems found\n"
     });
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_groups() {
+        let v7 = Some(LEGACY_V7_ULID);
+        let th = Some(LEGACY_V7_THUMBS);
+        assert_eq!(legacy_group("chibisafe/x/y.png"), Some("chibisafe/"));
+        assert_eq!(
+            legacy_group("chibisafe-test/a.png"),
+            Some("chibisafe-test/")
+        );
+        for k in [
+            "01M9D3YXC5ZRA5DM0V7T2G4R7K/original",
+            "01HV6Y2Z8J4K5M6N7P8Q9R0S1T/aB3x9.png",
+            "uploads/01HV6Y2Z8J4K5M6N7P8Q9R0S1T/aB3x9.png", // any S3 prefix
+            "a/b/01hv6y2z8j4k5m6n7p8q9r0s1t/x.mp4",         // nested, lower case
+            "3f2504e0-4f89-11d3-9a0c-0305e82c3301/f.jpg",   // UUID directory
+        ] {
+            assert_eq!(legacy_group(k), v7, "{k}");
+        }
+        for k in [
+            "thumbnails/01HV6Y2Z8J4K5M6N7P8Q9R0S1T/1.webp",
+            "media/thumbnails/01HV6Y2Z8J4K5M6N7P8Q9R0S1T/2.webm",
+            "thumbnails/3f2504e0-4f89-11d3-9a0c-0305e82c3301/1.WEBP",
+        ] {
+            assert_eq!(legacy_group(k), th, "{k}");
+        }
+        // OGARI's own keys, chibisafe-style names and look-alikes are not legacy
+        for k in [
+            "04LkBK3EcvJT.zip",
+            "thumbs/a.png.jpg",
+            "quarantine/abc.png",
+            ".well-known/matrix/server",
+            "01M9D3YXC5ZRA5DM0V7T2G4R7K",
+            "01M9D3YXC5ZRA5DM0V7T2G4R7K/",
+            "01M9D3YXC5ZRA5DM0V7T2G4R7KX/original",
+            "81M9D3YXC5ZRA5DM0V7T2G4R7K/original",
+            "01M9D3YXC5ZRA5DM0V7T2G4R7I/original",
+            "3f2504e0-4f89-11d3-9a0c-0305e82c330/f.jpg",
+            "thumbnails/notanid/1.webp",
+        ] {
+            assert_eq!(legacy_group(k), None, "{k}");
+        }
+    }
 }

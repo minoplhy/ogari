@@ -49,6 +49,14 @@ fn finds_and_repairs_drift() {
     app.s3.put("chibisafe/uuid/old.png", b"v7", "image/png");
     app.s3
         .put(".well-known/matrix/client", b"{}", "application/json");
+    app.s3.put("quarantine/", b"", "application/octet-stream"); // console folder marker
+    for k in [
+        "01M9D3YXC5ZRA5DM0V7T2G4R7K/original",
+        "media/01HV6Y2Z8J4K5M6N7P8Q9R0S1T/x.png",
+        "thumbnails/01HV6Y2Z8J4K5M6N7P8Q9R0S1T/1.webp",
+    ] {
+        app.s3.put(k, b"v7", "application/octet-stream");
+    }
     let rep = run(Options::default());
     assert_eq!(rep.orphans.len(), 1);
     assert_eq!(rep.orphans[0].key, "stray.bin");
@@ -58,7 +66,14 @@ fn finds_and_repairs_drift() {
         vec!["thumbs/ghost.png.jpg".to_string()]
     );
     assert_eq!(rep.legacy.get("chibisafe/"), Some(&1));
+    assert_eq!(rep.legacy.get(reconcile::LEGACY_V7_ULID), Some(&2));
+    assert_eq!(rep.legacy.get(reconcile::LEGACY_V7_THUMBS), Some(&1));
     assert_eq!(rep.ignored.get(".well-known/"), Some(&1), "never an orphan");
+    assert_eq!(rep.ignored.get("(empty folder markers)"), Some(&1));
+    assert!(
+        rep.quarantine_unmapped.is_empty(),
+        "a folder marker is not a quarantined file"
+    );
     assert!(!rep.is_clean());
 
     // Admin page shows the stored report.
@@ -107,6 +122,13 @@ fn finds_and_repairs_drift() {
         ..Options::default()
     });
     assert!(app.s3.get("chibisafe/uuid/old.png").is_none());
+    for k in [
+        "01M9D3YXC5ZRA5DM0V7T2G4R7K/original",
+        "media/01HV6Y2Z8J4K5M6N7P8Q9R0S1T/x.png",
+        "thumbnails/01HV6Y2Z8J4K5M6N7P8Q9R0S1T/1.webp",
+    ] {
+        assert!(app.s3.get(k).is_none(), "{k}");
+    }
     assert!(
         app.s3.get(".well-known/matrix/client").is_some(),
         "ignored prefixes are never deleted"

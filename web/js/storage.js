@@ -43,7 +43,7 @@
         el('dt', { text: 'Files in database' }), el('dd', { text: String(r.db_files) }),
         el('dt', { text: 'Mapped' }), el('dd', { text: String(r.mapped) }),
         el('dt', { text: 'Thumbnails' }), el('dd', { text: r.thumbnails + ' in bucket, ' + (r.local_thumbnails || 0) + ' local (files without: ' + r.files_without_thumbnail + ')' }),
-        ...Object.entries(r.legacy || {}).flatMap(([k, v]) => [el('dt', { text: 'Legacy ' + k }), el('dd', { text: v + ' (old chibisafe v7 copies)' })]))),
+        ...Object.entries(r.legacy || {}).flatMap(([k, v]) => [el('dt', { text: 'Legacy ' + k }), el('dd', { text: v + ' (left over from chibisafe v7)' })]))),
     ];
     if (r.versions && (r.versions.noncurrent_versions || r.versions.delete_markers)) {
       parts.push(el('div', { class: 'msg warn', text: 'The bucket keeps old file versions (' + r.versions.noncurrent_versions + ' non-current, ' + r.versions.delete_markers + ' delete markers in a sample). Deleted files are only hidden — set the B2 lifecycle rule to "Keep only the last version".' }));
