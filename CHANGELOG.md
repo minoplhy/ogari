@@ -14,3 +14,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - `ogari reconcile`: bucket ⇄ database consistency report with opt-in repairs.
 - Generic OpenID Connect login (linked identities only), optional password-login switch.
 - Sub-path support for both the panel and the shortener.
+- GitHub CI (rustfmt, clippy, tests, MSRV 1.89, cargo audit, Docker build check) and
+  Dependabot for crates, actions and the base image.
+- Release workflow: version tags publish multi-arch (amd64, arm64) images to
+  `ghcr.io/minoplhy/ogari`.
+
+### Changed
+- The Dockerfile builds for the platform it runs on (no `TARGET` build arg).

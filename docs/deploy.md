@@ -42,12 +42,31 @@ Copy `.env.example`. The three URLs must differ:
 
 ```sh
 mkdir data && sudo chown 1000:1000 data
-docker compose up -d --build
+docker compose pull                              # or: docker compose build  (from source)
+docker compose up -d
 docker compose logs ogari | grep -i password    # temporary admin password, if generated
 ```
 
 Both ports are published on `127.0.0.1` only. Configure the proxy:
 [reverse-proxy.md](reverse-proxy.md).
+
+### Images
+
+`ghcr.io/minoplhy/ogari`, multi-arch (`linux/amd64`, `linux/arm64`), static binary in a
+`scratch` image. Each version tag produces:
+
+| Git tag | Image tags |
+|---|---|
+| `v1.2.3` | `1.2.3`, `1.2`, `1`, `latest` |
+| `v1.2.3-rc.1` | `1.2.3-rc.1` only (pre-releases never move `latest`) |
+
+Pin `X.Y` in production and update deliberately.
+
+**Releasing (maintainers):** `git tag v0.1.0 && git push origin v0.1.0`. The Release workflow
+runs the full CI first, then builds natively on amd64 and arm64 runners and publishes one
+manifest. After the very first push the GHCR package is **private**: make it public under
+the repository's *Packages → ogari → Package settings* if anyone should pull it without
+logging in.
 
 ## 5. Cutover checklist
 

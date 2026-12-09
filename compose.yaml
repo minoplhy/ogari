@@ -4,8 +4,10 @@
 #   shortener → 127.0.0.1:4568  (e.g. yyy.example.com/cd/)
 services:
   ogari:
+    # Published multi-arch image (amd64, arm64). Pin a version in production, e.g. :0.1
+    # `docker compose build` still builds from source using the Dockerfile.
+    image: ghcr.io/minoplhy/ogari:latest
     build: .
-    image: ogari:local
     restart: unless-stopped
     env_file: .env
     volumes:
