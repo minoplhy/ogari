@@ -61,6 +61,18 @@ fn endpoint_ok(u: &str) -> bool {
     })
 }
 
+/// Resolve a root-relative URL ("/path", never "//host") against `base`'s origin;
+/// anything else is returned unchanged.
+fn absolutize(base: &url::Url, u: &str) -> String {
+    if u.starts_with('/')
+        && !u.starts_with("//")
+        && let Ok(abs) = base.join(u)
+    {
+        return abs.to_string();
+    }
+    u.to_string()
+}
+
 impl OidcRegistry {
     pub fn new(providers: Vec<OidcProviderConfig>) -> Self {
         let agent = ureq::AgentBuilder::new()
@@ -96,8 +108,16 @@ impl OidcRegistry {
             .map_err(|e| format!("discovery {url}: {e}"))?
             .into_string()
             .map_err(|e| e.to_string())?;
-        let d: Discovery =
+        let mut d: Discovery =
             serde_json::from_str(&body).map_err(|e| format!("discovery JSON: {e}"))?;
+        // Some Gitea versions behind a sub-path publish root-relative URLs ("/git/"),
+        // which the spec forbids. Resolve those against the host the document was
+        // fetched from (over TLS); the issuer check below still has to pass.
+        let base = url::Url::parse(&url).map_err(|e| e.to_string())?;
+        d.issuer = absolutize(&base, &d.issuer);
+        d.authorization_endpoint = absolutize(&base, &d.authorization_endpoint);
+        d.token_endpoint = absolutize(&base, &d.token_endpoint);
+        d.userinfo_endpoint = d.userinfo_endpoint.map(|u| absolutize(&base, &u));
         if d.issuer.trim_end_matches('/') != p.issuer {
             return Err(format!(
                 "issuer mismatch: configured {} but provider says {}",

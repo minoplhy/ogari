@@ -62,6 +62,11 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   `OGARI_CDN_PURGE=cloudflare`, `OGARI_CDN_PURGE_ZONE` and `OGARI_CDN_PURGE_TOKEN`.
 - Docs no longer assume a particular CDN.
 
+### Fixed
+- OIDC login with a Gitea served under a sub-path: its discovery document uses
+  root-relative URLs (`"issuer": "/git/"`). These are now resolved against the issuer's
+  own host before the issuer check, instead of failing with "issuer mismatch".
+
 ### Security
 - `cookie` 0.16 → 0.18.3 (actix-web `cookies-0_18`): RUSTSEC-2026-0594. OGARI never used
   private cookies, so it was not exploitable, but the audit is clean now.

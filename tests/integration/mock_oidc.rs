@@ -50,6 +50,16 @@ async fn bad_discovery(st: S) -> HttpResponse {
     }))
 }
 
+/// Like some Gitea versions behind a sub-path: root-relative issuer and endpoints.
+async fn relative_discovery() -> HttpResponse {
+    HttpResponse::Ok().json(serde_json::json!({
+        "issuer": "/gitea/",
+        "authorization_endpoint": "/authorize",
+        "token_endpoint": "/token",
+        "userinfo_endpoint": "/userinfo",
+    }))
+}
+
 async fn authorize(st: S, q: web::Query<HashMap<String, String>>) -> HttpResponse {
     assert_eq!(
         q.get("code_challenge_method").map(String::as_str),
@@ -121,6 +131,10 @@ pub fn start(state: Arc<OidcState>) -> String {
             .route(
                 "/bad/.well-known/openid-configuration",
                 web::get().to(bad_discovery),
+            )
+            .route(
+                "/gitea/.well-known/openid-configuration",
+                web::get().to(relative_discovery),
             )
             .route("/authorize", web::get().to(authorize))
             .route("/token", web::post().to(token))

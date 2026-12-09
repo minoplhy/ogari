@@ -32,7 +32,7 @@ fn link_then_login_and_state_rules() {
     let oidc = app.oidc.clone().unwrap();
 
     let providers = Client::new(&app.panel).get("api/auth/providers").json();
-    assert_eq!(providers["providers"].as_array().unwrap().len(), 2);
+    assert_eq!(providers["providers"].as_array().unwrap().len(), 3);
 
     // Unlinked identity cannot log in, and no user is created.
     let anon = Client::new(&app.panel);
@@ -184,5 +184,35 @@ fn password_login_can_be_disabled() {
     assert_eq!(
         c.delete(&format!("api/me/identities/{iid}")).json()["error"]["code"],
         "last_login_method"
+    );
+}
+
+/// A Gitea under a sub-path that publishes root-relative discovery URLs still works:
+/// they are resolved against the issuer's own host, and the issuer check still applies.
+#[test]
+fn relative_discovery_urls_are_resolved() {
+    let app = spawn(Opts {
+        oidc: true,
+        ..Opts::default()
+    });
+    let admin = Client::new(&app.panel);
+    admin.login("admin", ADMIN_PW);
+    let start = admin.post("api/auth/oidc/gitea/link", serde_json::json!({}));
+    assert_eq!(start.status, 200, "{}", start.text());
+    let (_, done) = follow_to_callback(&admin, &start);
+    assert!(
+        done.header("location")
+            .unwrap()
+            .ends_with("account?linked=gitea"),
+        "{:?}",
+        done.header("location")
+    );
+    let fresh = Client::new(&app.panel);
+    let start = fresh.get("auth/gitea/login");
+    let (_, done) = follow_to_callback(&fresh, &start);
+    assert!(
+        done.header("location").unwrap().ends_with("/files"),
+        "{:?}",
+        done.header("location")
     );
 }

@@ -90,8 +90,12 @@ pub fn spawn(opts: Opts) -> TestApp {
             .map(|(k, v)| (k.to_string(), v))
             .collect();
             if let Some(iss) = &issuer {
-                env.insert("OGARI_OIDC_PROVIDERS".into(), "mock,bad".into());
-                for (id, issuer) in [("MOCK", iss.clone()), ("BAD", format!("{iss}/bad"))] {
+                env.insert("OGARI_OIDC_PROVIDERS".into(), "mock,bad,gitea".into());
+                for (id, issuer) in [
+                    ("MOCK", iss.clone()),
+                    ("BAD", format!("{iss}/bad")),
+                    ("GITEA", format!("{iss}/gitea")),
+                ] {
                     env.insert(format!("OGARI_OIDC_{id}_ISSUER"), issuer);
                     env.insert(format!("OGARI_OIDC_{id}_CLIENT_ID"), "ogari-client".into());
                     env.insert(format!("OGARI_OIDC_{id}_CLIENT_SECRET"), "s3cret".into());
