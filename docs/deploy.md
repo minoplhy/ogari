@@ -123,7 +123,12 @@ Copy `.env.example`. The three URLs must differ:
 
 ## 4. Start
 
-Published image (`compose.yaml`; pick the tag with `OGARI_TAG` in `.env`):
+Published image (`compose.yaml`; pick the tag with `OGARI_TAG` in `.env`).
+
+The container runs as uid:gid `1000:1000`, and `./data` must be writable by it. Create the
+folder before the first start, because Docker would otherwise create it as root and OGARI
+stops with "Permission denied". Use either `sudo chown 1000:1000 data` (below) or, without
+sudo, `OGARI_UID=$(id -u)` and `OGARI_GID=$(id -g)` in `.env` so it runs as you.
 
 ```sh
 mkdir data && sudo chown 1000:1000 data

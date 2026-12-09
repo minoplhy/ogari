@@ -9,6 +9,9 @@ services:
     # Tags: latest (newest release), X.Y / X.Y.Z (pinned, recommended for production),
     # dev (every push to master). Set OGARI_TAG in .env to choose.
     image: ghcr.io/minoplhy/ogari:${OGARI_TAG:-latest}
+    # ./data must be writable by this uid:gid. Either `sudo chown -R 1000:1000 ./data`, or
+    # set OGARI_UID/OGARI_GID in .env to the folder's owner (e.g. the output of `id -u`).
+    user: "${OGARI_UID:-1000}:${OGARI_GID:-1000}"
     restart: unless-stopped
     env_file: .env
     volumes:

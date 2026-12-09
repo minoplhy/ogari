@@ -16,6 +16,7 @@ pub async fn db(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("migrate") => {
             let cfg = load_config()?;
+            super::check_data_dir(&cfg)?;
             let db = crate::db::Db::open(&cfg.database_url)?;
             let v = db.migrate().await.map_err(s)?;
             println!("database ({}) at schema version {v}", db.backend());

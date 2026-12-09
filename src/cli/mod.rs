@@ -81,6 +81,7 @@ pub(crate) fn load_config() -> Result<Config, String> {
 }
 
 pub(crate) async fn open_db(cfg: &Config) -> Result<Db, String> {
+    check_data_dir(cfg)?;
     let db = Db::open(&cfg.database_url)?;
     db.migrate()
         .await
@@ -88,13 +89,41 @@ pub(crate) async fn open_db(cfg: &Config) -> Result<Db, String> {
     Ok(db)
 }
 
+/// Make sure the data directory exists and is writable, with an actionable error if not.
+pub(crate) fn check_data_dir(cfg: &Config) -> Result<(), String> {
+    let dir = &cfg.data_dir;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("create {}: {e}{}", dir.display(), permission_hint(&e, dir)))?;
+    let probe = dir.join(".ogari-write-test");
+    File::create(&probe).map_err(|e| {
+        format!(
+            "write to {}: {e}{}",
+            dir.display(),
+            permission_hint(&e, dir)
+        )
+    })?;
+    let _ = std::fs::remove_file(probe);
+    Ok(())
+}
+
 /// Exclusive lock on the data directory so `serve` and offline maintenance commands
 /// never write at the same time.
 pub(crate) fn lock_data_dir(cfg: &Config) -> Result<File, String> {
-    std::fs::create_dir_all(&cfg.data_dir)
-        .map_err(|e| format!("create {}: {e}", cfg.data_dir.display()))?;
+    std::fs::create_dir_all(&cfg.data_dir).map_err(|e| {
+        format!(
+            "create {}: {e}{}",
+            cfg.data_dir.display(),
+            permission_hint(&e, &cfg.data_dir)
+        )
+    })?;
     let path = cfg.data_dir.join("ogari.lock");
-    let f = File::create(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let f = File::create(&path).map_err(|e| {
+        format!(
+            "open {}: {e}{}",
+            path.display(),
+            permission_hint(&e, &cfg.data_dir)
+        )
+    })?;
     match f.try_lock() {
         Ok(()) => Ok(f),
         Err(std::fs::TryLockError::WouldBlock) => Err(format!(
@@ -102,6 +131,53 @@ pub(crate) fn lock_data_dir(cfg: &Config) -> Result<File, String> {
             cfg.data_dir.display()
         )),
         Err(std::fs::TryLockError::Error(e)) => Err(format!("lock {}: {e}", path.display())),
+    }
+}
+
+/// Our own uid/gid, from `/proc/self/status` (no libc needed; present in containers).
+fn own_ids() -> Option<(u32, u32)> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let field = |name: &str| {
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix(name))
+            .and_then(|r| r.split_whitespace().next())
+            .and_then(|v| v.parse().ok())
+    };
+    Some((field("Uid:")?, field("Gid:")?))
+}
+
+/// For "permission denied" on the data directory: say who we run as, who owns the
+/// directory, and how to fix it (the usual cause is Docker creating `./data` as root).
+fn permission_hint(e: &std::io::Error, dir: &std::path::Path) -> String {
+    if e.kind() != std::io::ErrorKind::PermissionDenied {
+        return String::new();
+    }
+    let (uid, gid) = own_ids().unwrap_or((1000, 1000));
+    #[cfg(unix)]
+    let owner = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(dir).ok().map(|m| (m.uid(), m.gid()))
+    };
+    #[cfg(not(unix))]
+    let owner: Option<(u32, u32)> = None;
+    match owner {
+        // We own it, so it is the mode that's wrong.
+        Some((o, _)) if o == uid => format!(
+            "\n  OGARI runs as uid {uid}, which owns {}, but the folder is not writable.\n  \
+             Fix on the host: `chmod u+rwx` on the folder mounted there.",
+            dir.display()
+        ),
+        _ => format!(
+            "\n  OGARI runs as uid {uid} (gid {gid}){} and cannot write there.\n  \
+             Fix on the host: `sudo chown -R {uid}:{gid} ./data` (the folder mounted at {}),\n  \
+             or run OGARI as the folder's owner: set OGARI_UID/OGARI_GID in .env (see compose.yaml).",
+            owner.map_or_else(String::new, |(o, g)| format!(
+                ", but {} belongs to uid {o} (gid {g})",
+                dir.display()
+            )),
+            dir.display()
+        ),
     }
 }
 
