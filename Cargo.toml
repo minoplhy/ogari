@@ -13,15 +13,15 @@ default = ["sqlite"]
 sqlite = ["dep:rusqlite"]
 
 [dependencies]
-actix-multipart = { version = "0.7", default-features = false }
+actix-multipart = { version = "0.8", default-features = false }
 actix-web = { version = "4", default-features = false, features = ["macros", "cookies-0_18"] }
 # Same major as actix-web's `cookies-0_18` feature (0.16 has RUSTSEC-2026-0594).
 cookie = { version = "0.18.3", default-features = false, features = ["percent-encode"] }
-argon2 = "0.5"
+argon2 = "0.6"
 env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-getrandom = "0.3"
-hmac = "0.12"
+getrandom = "0.4"
+hmac = "0.13"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
 # Thumbnail encoding: progressive, 4:2:0, optimized Huffman (pure Rust).
 jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
@@ -29,7 +29,7 @@ log = "0.4"
 rusqlite = { version = "0.43", features = ["bundled"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 subtle = "2"
 tokio = { version = "1", features = ["sync", "time", "rt"] }
 ureq = { version = "2", default-features = false, features = ["tls"] }
