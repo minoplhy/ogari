@@ -162,6 +162,31 @@ impl SqliteDb {
             .map(|n| n > 0)
     }
 
+    pub fn file_set_original(&self, name: String, original: String) -> DbResult<bool> {
+        self.conn()
+            .execute(
+                "UPDATE files SET original = ?2 WHERE name = ?1",
+                params![name, original],
+            )
+            .db()
+            .map(|n| n > 0)
+    }
+
+    pub fn file_set_quarantine(
+        &self,
+        name: String,
+        object_key: String,
+        quarantined: bool,
+    ) -> DbResult<bool> {
+        self.conn()
+            .execute(
+                "UPDATE files SET object_key = ?2, quarantined = ?3 WHERE name = ?1",
+                params![name, object_key, i64::from(quarantined)],
+            )
+            .db()
+            .map(|n| n > 0)
+    }
+
     pub fn file_set_content_type(&self, name: String, content_type: String) -> DbResult<bool> {
         self.conn()
             .execute(
@@ -197,17 +222,21 @@ impl SqliteDb {
         .db()
     }
 
-    pub fn files_needing_thumbs(&self, user_id: Option<i64>) -> DbResult<Vec<FileRec>> {
+    pub fn files_for_thumbs(
+        &self,
+        user_id: Option<i64>,
+        include_existing: bool,
+    ) -> DbResult<Vec<FileRec>> {
         let c = self.conn();
         let mut st = c
             .prepare(&format!(
                 "SELECT {FILE_COLS} FROM files f JOIN users u ON u.id = f.user_id
-                 WHERE f.thumb_key IS NULL AND f.quarantined = 0 AND f.status = 'ok'
+                 WHERE (?2 = 1 OR f.thumb_key IS NULL) AND f.quarantined = 0 AND f.status = 'ok'
                    AND (?1 IS NULL OR f.user_id = ?1)
                  ORDER BY f.id"
             ))
             .db()?;
-        st.query_map([user_id], file_at)
+        st.query_map(params![user_id, i64::from(include_existing)], file_at)
             .db()?
             .collect::<Result<_, _>>()
             .db()

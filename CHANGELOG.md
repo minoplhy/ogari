@@ -5,6 +5,13 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- Edit files from the dashboard (and API): rename the download name, regenerate the
+  thumbnail, and for admins quarantine or release. Moves are crash-safe.
+- `-ffmpeg` image variant (`latest-ffmpeg`, `dev-ffmpeg`, …): thumbnails for video, AVIF,
+  HEIC/HEIF and TIFF.
+- `ogari thumbs backfill --rebuild` remakes older thumbnails in the new format.
+- Paging no longer waits for thumbnails: the old page's image downloads are cancelled,
+  the next page's list is requested first, and the following page is prefetched.
 - File host: uploads through the server into S3/B2, permanent CDN links, delete links,
   quotas with in-flight reservations, thumbnails (built-in images, optional ffmpeg).
 - URL shortener on its own listener, readable or UID slugs, hit counter only.
@@ -31,6 +38,12 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - CDN-neutral cache purge: `OGARI_CDN_PURGE=none|webhook|cloudflare|bunny`.
 
 ### Changed
+- Thumbnails are 360×270, cropped to the tile's 4:3 shape, and encoded as progressive
+  4:2:0 JPEGs with optimized Huffman tables: noticeably smaller files. Each generation gets
+  a fresh key (`thumbs/<name>.t2-<tag>.jpg`), so caches never serve a stale thumbnail.
+- **Content-Security-Policy is now opt-in** (`OGARI_CSP=on` or a custom policy): two CSPs
+  (OGARI plus a proxy) combine and blocked direct uploads. When on, `connect-src` is taken
+  from a real presigned URL.
 - The Dockerfile builds for the platform it runs on (no `TARGET` build arg).
 - `OGARI_CLOUDFLARE_ZONE_ID` / `OGARI_CLOUDFLARE_API_TOKEN` are replaced by
   `OGARI_CDN_PURGE=cloudflare`, `OGARI_CDN_PURGE_ZONE` and `OGARI_CDN_PURGE_TOKEN`.

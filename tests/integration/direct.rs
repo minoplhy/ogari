@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 
-use super::harness::{ADMIN_PW, Client, Opts, block_on, eventually, png, spawn};
+use super::harness::{ADMIN_PW, Client, Opts, block_on, eventually, png, spawn, thumb_key_of};
 
 /// PUT straight to the bucket like a browser would: (status, `ETag`).
 fn put(url: &str, headers: &Value, body: &[u8]) -> (u16, Option<String>) {
@@ -35,7 +35,10 @@ fn pending(app: &super::harness::TestApp) -> usize {
 #[test]
 fn single_put_signed_type_and_size_with_s3_thumbnails() {
     let app = spawn(Opts {
-        env: vec![("OGARI_THUMB_STORAGE", "s3".into())],
+        env: vec![
+            ("OGARI_THUMB_STORAGE", "s3".into()),
+            ("OGARI_CSP", "on".into()),
+        ],
         ..Opts::default()
     });
     let c = Client::new(&app.panel);
@@ -44,7 +47,7 @@ fn single_put_signed_type_and_size_with_s3_thumbnails() {
     assert_eq!(me["uploadMode"], "direct");
     assert_eq!(me["directReady"], true);
 
-    // The CSP lets the dashboard talk to the bucket origin.
+    // With OGARI_CSP=on, connect-src allows exactly the origin presigned URLs point at.
     let s3_origin = app.state.bucket.browser_origin();
     let csp = c.get("files").header("content-security-policy").unwrap();
     assert!(
@@ -64,6 +67,10 @@ fn single_put_signed_type_and_size_with_s3_thumbnails() {
     assert_eq!(init["headers"]["content-type"], "image/png");
     let url = init["url"].as_str().unwrap();
     assert!(url.contains("X-Amz-Signature=") && url.contains("content-length"));
+    assert!(
+        url.starts_with(&format!("{s3_origin}/")),
+        "the CSP origin matches the presigned URL"
+    );
     let (status, _) = put(url, &init["headers"], &img);
     assert_eq!(status, 200);
     let id = init["id"].as_str().unwrap();
@@ -79,7 +86,7 @@ fn single_put_signed_type_and_size_with_s3_thumbnails() {
         Some("public, max-age=31536000, immutable")
     );
     // The worker fetched the original from the bucket to make an S3 thumbnail.
-    let thumb = format!("thumbs/{name}.jpg");
+    let thumb = thumb_key_of(&app, &name).expect("thumbnail");
     assert!(eventually(|| app.s3.get(&thumb).is_some()));
     assert_eq!(done["thumbnailUrl"], format!("https://cdn.example/{thumb}"));
     assert_eq!(pending(&app), 0);
@@ -286,7 +293,10 @@ fn quota_reservations_proxy_mode_and_cors_check() {
 
     // Proxy mode: no direct uploads, the classic path still works.
     let app = spawn(Opts {
-        env: vec![("OGARI_UPLOAD_MODE", "proxy".into())],
+        env: vec![
+            ("OGARI_UPLOAD_MODE", "proxy".into()),
+            ("OGARI_CSP", "default-src 'self'; img-src *".into()),
+        ],
         ..Opts::default()
     });
     let c = Client::new(&app.panel);
@@ -297,11 +307,10 @@ fn quota_reservations_proxy_mode_and_cors_check() {
             .json()["error"]["code"],
         "direct_disabled"
     );
-    assert!(
-        !c.get("files")
-            .header("content-security-policy")
-            .unwrap()
-            .contains(&app.state.bucket.browser_origin())
+    assert_eq!(
+        c.get("files").header("content-security-policy").unwrap(),
+        "default-src 'self'; img-src *",
+        "a custom policy is passed through verbatim"
     );
     let r = c.upload("api/files", "file", "a.txt", "text/plain", b"hi", &[]);
     assert_eq!(r.status, 200);

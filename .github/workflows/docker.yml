@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT
-# Every push to master and every version tag: run CI, build the image natively on amd64
-# and arm64, push both by digest to GHCR, then publish one multi-arch manifest.
-#   push to master → :dev  :sha-<short>
-#   v1.2.3         → :1.2.3  :1.2  :1  :latest
-#   v1.2.3-rc.1    → :1.2.3-rc.1        (pre-releases never move :latest)
+# Every push to master and every version tag: run CI, build both image variants natively
+# on amd64 and arm64, push them by digest to GHCR, then publish one multi-arch manifest
+# per variant. The ffmpeg variant (video/AVIF/HEIC thumbnails) gets a `-ffmpeg` suffix.
+#   push to master → :dev  :sha-<short>                    (+ :dev-ffmpeg  :sha-<short>-ffmpeg)
+#   v1.2.3         → :1.2.3  :1.2  :1  :latest              (+ the same with -ffmpeg)
+#   v1.2.3-rc.1    → :1.2.3-rc.1  (+ -ffmpeg)               (pre-releases never move :latest)
 name: Docker
 
 on:
@@ -27,7 +28,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   build:
-    name: build ${{ matrix.platform }}
+    name: build ${{ matrix.variant }} ${{ matrix.platform }}
     needs: ci
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -36,6 +37,8 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
+        variant: [default, ffmpeg]
+        platform: [linux/amd64, linux/arm64]
         include:
           - platform: linux/amd64
             runner: ubuntu-24.04
@@ -63,11 +66,12 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          target: ${{ matrix.variant }}
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=release-${{ env.PLATFORM_PAIR }}
-          cache-to: type=gha,scope=release-${{ env.PLATFORM_PAIR }},mode=max
+          cache-from: type=gha,scope=release-${{ matrix.variant }}-${{ env.PLATFORM_PAIR }}
+          cache-to: type=gha,scope=release-${{ matrix.variant }}-${{ env.PLATFORM_PAIR }},mode=max
       - name: Export digest
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -76,23 +80,26 @@ jobs:
           touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
       - uses: actions/upload-artifact@v4
         with:
-          name: digests-${{ env.PLATFORM_PAIR }}
+          name: digests-${{ matrix.variant }}-${{ env.PLATFORM_PAIR }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
 
   publish:
-    name: publish manifest
+    name: publish ${{ matrix.variant }} manifest
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    strategy:
+      matrix:
+        variant: [default, ffmpeg]
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: ${{ runner.temp }}/digests
-          pattern: digests-*
+          pattern: digests-${{ matrix.variant }}-*
           merge-multiple: true
       - uses: docker/login-action@v3
         with:
@@ -104,7 +111,9 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE }}
-          flavor: latest=false
+          flavor: |
+            latest=false
+            suffix=${{ matrix.variant == 'ffmpeg' && '-ffmpeg' || '' }},onlatest=true
           tags: |
             type=raw,value=dev,enable=${{ github.ref_type == 'branch' }}
             type=sha,prefix=sha-,format=short,enable=${{ github.ref_type == 'branch' }}

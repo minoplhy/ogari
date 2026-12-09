@@ -26,7 +26,10 @@
   function tile(f) {
     const ext = (f.name.split('.').pop() || 'file').slice(0, 5);
     const thumb = el('a', { class: 'thumb', href: f.url, target: '_blank', rel: 'noopener' },
-      f.thumbnailUrl ? el('img', { src: f.thumbnailUrl, alt: '', loading: 'lazy' }) : el('span', { class: 'ext', text: ext }));
+      // loading/decoding/fetchpriority before src, so the browser honours them.
+      f.thumbnailUrl
+        ? el('img', { alt: '', loading: 'lazy', decoding: 'async', fetchpriority: 'low', src: f.thumbnailUrl })
+        : el('span', { class: 'ext', text: ext }));
     const cb = el('input', { type: 'checkbox', title: 'Select' });
     cb.checked = selected.has(f.name);
     const t = el('div', { class: 'tile' + (cb.checked ? ' selected' : '') }, thumb,
@@ -39,6 +42,7 @@
           all.checked ? el('span', { class: 'badge', text: f.username }) : null),
         el('div', { class: 'actions' }, cb,
           el('button', { class: 'ghost small', type: 'button', onclick: () => copy(f.url), text: 'Copy link' }),
+          el('button', { class: 'ghost small', type: 'button', onclick: () => openEditor(f), text: 'Edit' }),
           el('button', { class: 'ghost small right', type: 'button', onclick: () => remove([f.name]), text: 'Delete' }))));
     cb.addEventListener('change', () => {
       if (cb.checked) selected.add(f.name); else selected.delete(f.name);
@@ -48,17 +52,109 @@
     return t;
   }
 
-  async function load() {
-    const q = new URLSearchParams({ page, per_page: perPage });
+  // Paging must never wait behind thumbnails: a navigation cancels the old page's image
+  // downloads and list request first, asks for the new list with high priority, and the
+  // next page's list is prefetched (its thumbnails still load lazily).
+  let listCtl = null;
+  let prefetchCtl = null;
+  const prefetched = new Map();
+
+  function listUrl(p) {
+    const q = new URLSearchParams({ page: p, per_page: perPage });
     if (search.value.trim()) q.set('q', search.value.trim());
     if (all.checked) q.set('all', '1');
+    return 'api/files?' + q;
+  }
+
+  function cancelThumbs() {
+    grid.querySelectorAll('img').forEach((img) => img.removeAttribute('src'));
+  }
+
+  function render(r) {
+    grid.replaceChildren(...r.items.map(tile));
+    document.getElementById('count').textContent = r.total + ' file' + (r.total === 1 ? '' : 's');
+    pager(document.getElementById('pager'), r.page, r.per_page, r.total, (p) => { page = p; load(); });
+    selectAll.checked = false;
+  }
+
+  async function load() {
+    const url = listUrl(page);
+    if (listCtl) listCtl.abort();
+    if (prefetchCtl) { prefetchCtl.abort(); prefetchCtl = null; }
+    cancelThumbs();
+    const ctl = new AbortController();
+    listCtl = ctl;
+    let r = prefetched.get(url);
+    prefetched.clear();
+    if (!r) {
+      grid.classList.add('loading');
+      try {
+        r = await api('GET', url, undefined, { signal: ctl.signal, priority: 'high' });
+      } catch (e) {
+        if (e.name === 'AbortError') return;
+        grid.classList.remove('loading');
+        toast(e.message, 'error');
+        return;
+      }
+    }
+    if (ctl !== listCtl) return;
+    grid.classList.remove('loading');
+    render(r);
+    if (r.page * r.per_page < r.total) {
+      const next = listUrl(r.page + 1);
+      prefetchCtl = new AbortController();
+      api('GET', next, undefined, { signal: prefetchCtl.signal, priority: 'low' })
+        .then((x) => prefetched.set(next, x))
+        .catch(() => { /* aborted or offline: fetched normally on click */ });
+    }
+  }
+
+  // After any change the prefetched page may be stale.
+  function refresh() { prefetched.clear(); load(); }
+
+  // --- Edit dialog: rename, regenerate thumbnail, quarantine (admins) ---------------
+  const editor = document.getElementById('editor');
+  editor.addEventListener('click', (e) => { if (e.target === editor) editor.close(); });
+
+  async function editAction(fn, okMsg) {
     try {
-      const r = await api('GET', 'api/files?' + q);
-      grid.replaceChildren(...r.items.map(tile));
-      document.getElementById('count').textContent = r.total + ' file' + (r.total === 1 ? '' : 's');
-      pager(document.getElementById('pager'), r.page, r.per_page, r.total, (p) => { page = p; load(); });
-      selectAll.checked = false;
+      const r = await fn();
+      toast(okMsg(r));
+      editor.close();
+      refresh();
     } catch (e) { toast(e.message, 'error'); }
+  }
+
+  function openEditor(f) {
+    const path = 'api/files/' + encodeURIComponent(f.name);
+    const nameInput = el('input', { type: 'text', value: f.original, maxlength: 255, class: 'grow', 'aria-label': 'Display name' });
+    const form = el('form', { class: 'row' }, nameInput, el('button', { type: 'submit', text: 'Save name' }));
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      editAction(() => api('PATCH', path, { original: nameInput.value }), () => 'Renamed');
+    });
+    const actions = el('div', { class: 'row' },
+      f.quarantined ? null : el('button', {
+        class: 'ghost', type: 'button', text: 'Regenerate thumbnail',
+        onclick: () => editAction(() => api('POST', path + '/thumbnail'), () => 'Thumbnail queued'),
+      }),
+      me.user.is_admin ? el('button', {
+        class: f.quarantined ? 'ghost' : 'danger', type: 'button',
+        text: f.quarantined ? 'Release from quarantine' : 'Quarantine',
+        onclick: () => editAction(
+          () => api('POST', path + (f.quarantined ? '/unquarantine' : '/quarantine')),
+          (r) => (f.quarantined ? 'Released' : 'Quarantined') + (r.warning ? ' — ' + r.warning : '')),
+      }) : null);
+    editor.replaceChildren(el('div', { class: 'editor-body' },
+      el('h2', { text: 'Edit file' }),
+      el('p', { class: 'muted small mono', text: f.name }),
+      el('label', { class: 'small muted', text: 'Display / download name (the link stays the same)' }),
+      form,
+      actions,
+      el('div', { class: 'row end' }, el('button', { class: 'ghost', type: 'button', text: 'Close', onclick: () => editor.close() }))));
+    editor.showModal();
+    nameInput.focus();
+    nameInput.select();
   }
 
   async function refreshQuota() {
@@ -72,7 +168,7 @@
       names.forEach((n) => selected.delete(n));
       updateSelection();
       toast('Deleted ' + r.deleted.length + (r.failed.length ? ', ' + r.failed.length + ' failed' : ''), r.failed.length ? 'error' : undefined);
-      load(); refreshQuota();
+      refresh(); refreshQuota();
     } catch (e) { toast(e.message, 'error'); }
   }
 
@@ -227,7 +323,7 @@
   async function uploadAll(files) {
     const list = Array.from(files);
     for (let i = 0; i < list.length; i += 3) await Promise.all(list.slice(i, i + 3).map(upload));
-    page = 1; load(); refreshQuota();
+    page = 1; refresh(); refreshQuota();
   }
 
   const drop = document.getElementById('drop');

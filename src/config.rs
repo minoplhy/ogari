@@ -90,6 +90,17 @@ impl UploadMode {
     }
 }
 
+/// Who sets `Content-Security-Policy`. Off by default: a proxy or CDN often sets its own,
+/// and browsers enforce every CSP header at once, which breaks features in surprising ways.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CspMode {
+    Off,
+    /// OGARI's hardened policy, with the bucket upload origin allowed.
+    Builtin,
+    /// The operator's own policy string, sent verbatim on panel pages.
+    Custom(String),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlugStyle {
     Readable,
@@ -178,6 +189,9 @@ pub struct Config {
     pub thumbnails: bool,
     pub thumb_storage: ThumbStore,
     pub upload_mode: UploadMode,
+    pub csp: CspMode,
+    /// Extra `connect-src` origins for the built-in CSP.
+    pub csp_connect_extra: Vec<String>,
     /// Lifetime of presigned upload URLs, in seconds.
     pub direct_url_ttl: u64,
     pub ffmpeg_path: Option<PathBuf>,
@@ -359,6 +373,29 @@ impl Config {
             thumbnails: env.bool("THUMBNAILS", true)?,
             thumb_storage,
             upload_mode,
+            csp: match env.opt("CSP") {
+                None => CspMode::Off,
+                Some(v)
+                    if matches!(
+                        v.to_ascii_lowercase().as_str(),
+                        "off" | "false" | "0" | "no"
+                    ) =>
+                {
+                    CspMode::Off
+                }
+                Some(v)
+                    if matches!(v.to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes") =>
+                {
+                    CspMode::Builtin
+                }
+                Some(v) => CspMode::Custom(v),
+            },
+            csp_connect_extra: env
+                .opt("CSP_CONNECT_EXTRA")
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(str::to_string)
+                .collect(),
             direct_url_ttl: env.num("DIRECT_URL_TTL_MIN", 60)?.clamp(5, 24 * 60) * 60,
             ffmpeg_path: env.opt("FFMPEG_PATH").map(PathBuf::from),
             thumb_max_alloc: env.num("THUMB_MAX_ALLOC_MB", 256)?.max(16) * mb,

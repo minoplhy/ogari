@@ -3,28 +3,38 @@
 //! common images, optional ffmpeg for video/avif/heic, a backfill for old files and a
 //! relocation between storages.
 //!
-//! Thumbnails are JPEGs keyed `thumbs/<name>.jpg`, stored either locally
-//! (`DATA_DIR/thumbs`, served by the panel; the default) or in the bucket (served from
-//! `OGARI_PUBLIC_URL`), per `OGARI_THUMB_STORAGE`. Each row records its own location.
+//! Thumbnails are 360×270 (the tile's 4:3 shape) progressive 4:2:0 JPEGs keyed
+//! `thumbs/<name>.t2-<tag>.jpg` (a fresh tag per generation, so caches never go stale),
+//! stored either locally (`DATA_DIR/thumbs`, served by the panel; the default) or in the
+//! bucket (served from `OGARI_PUBLIC_URL`), per `OGARI_THUMB_STORAGE`. Each row records
+//! its own key and location; older `thumbs/<name>.jpg` thumbnails keep working.
 
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use actix_web::web;
-use image::{ImageReader, Limits, Rgb, RgbImage};
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageReader, Limits, Rgb, RgbImage};
 use tokio::sync::mpsc;
 
 use super::{IMMUTABLE, State};
 use crate::config::Config;
 use crate::domain::content_type::{ffmpeg_thumbnail, native_thumbnail};
-use crate::domain::thumb::local_file_name;
-pub use crate::domain::thumb::{ThumbStore, thumb_key};
+pub use crate::domain::thumb::{ThumbStore, legacy_thumb_key};
+use crate::domain::thumb::{is_current, local_file_name, new_thumb_key};
 use crate::error::AppResult;
 use crate::storage::s3::{Bucket, ObjectMeta, S3Error};
 
-const SIZE: u32 = 320;
+/// Thumbnail size: the tile's 4:3 shape at 2× a 180 px tile.
+pub const THUMB_W: u32 = 360;
+pub const THUMB_H: u32 = 270;
+const QUALITY: u8 = 72;
+
+/// A fresh, never-reused key for a new thumbnail of `name`.
+pub fn fresh_key(name: &str) -> String {
+    new_thumb_key(name, &crate::util::random_alnum(6, false))
+}
 
 /// Where the worker reads the original from.
 pub enum ThumbSource {
@@ -37,6 +47,8 @@ pub enum ThumbSource {
 /// One thumbnail to make.
 pub struct ThumbJob {
     pub name: String,
+    /// Key to store it under (from [`fresh_key`]).
+    pub key: String,
     pub source: ThumbSource,
     pub content_type: String,
 }
@@ -91,21 +103,20 @@ pub fn url(cfg: &Config, key: &str, store: ThumbStore) -> String {
     }
 }
 
-/// Local path for a `thumbs/<name>.jpg` key, if the key is well-formed and safe.
+/// Local path for a `thumbs/<file>.jpg` key, if the key is well-formed and safe.
 pub fn local_path(cfg: &Config, key: &str) -> Option<PathBuf> {
     let name = key.strip_prefix("thumbs/")?.strip_suffix(".jpg")?;
     local_file_name(name).map(|f| cfg.thumb_dir().join(f))
 }
 
-/// Store rendered JPEG bytes in `store`; returns the key.
+/// Store rendered JPEG bytes under `key` in `store`.
 pub fn save(
     cfg: &Config,
     bucket: &Bucket,
-    name: &str,
+    key: &str,
     bytes: &[u8],
     store: ThumbStore,
-) -> Result<String, S3Error> {
-    let key = thumb_key(name);
+) -> Result<(), S3Error> {
     match store {
         ThumbStore::S3 => {
             let meta = ObjectMeta {
@@ -113,12 +124,12 @@ pub fn save(
                 cache_control: Some(IMMUTABLE.into()),
                 content_disposition: None,
             };
-            bucket.put_bytes(&key, bytes, &meta)?;
+            bucket.put_bytes(key, bytes, &meta)?;
         }
         ThumbStore::Local => {
             let io = |e: std::io::Error| S3Error::new(0, "io", e.to_string());
-            let path = local_path(cfg, &key)
-                .ok_or_else(|| S3Error::new(0, "io", format!("unsafe file name {name}")))?;
+            let path = local_path(cfg, key)
+                .ok_or_else(|| S3Error::new(0, "io", format!("unsafe thumbnail key {key}")))?;
             std::fs::create_dir_all(cfg.thumb_dir()).map_err(io)?;
             // Write then rename, so a reader never sees half a file.
             let tmp = cfg
@@ -131,7 +142,7 @@ pub fn save(
             }
         }
     }
-    Ok(key)
+    Ok(())
 }
 
 /// Delete a thumbnail; a missing one counts as deleted.
@@ -201,7 +212,7 @@ async fn process(state: &State, job: ThumbJob) -> AppResult<()> {
             ThumbSource::Bucket(key) => render_from_bucket(&cfg, &bucket, key, &job.content_type),
         };
         let bytes = out.map_err(|e| S3Error::new(0, "render", e))?;
-        save(&cfg, &bucket, &job.name, &bytes, store)
+        save(&cfg, &bucket, &job.key, &bytes, store).map(|()| job.key)
     })
     .await?;
     let key = match made {
@@ -212,6 +223,7 @@ async fn process(state: &State, job: ThumbJob) -> AppResult<()> {
         }
         Err(e) => return Err(e.into()),
     };
+    let previous = state.db.file_by_name(name.clone()).await?;
     if !state
         .db
         .file_set_thumb(name.clone(), Some((key.clone(), store)))
@@ -220,8 +232,33 @@ async fn process(state: &State, job: ThumbJob) -> AppResult<()> {
         // The file was deleted while we worked: don't leave a dangling thumbnail.
         let (cfg, bucket) = (state.cfg.clone(), state.bucket.clone());
         web::block(move || remove(&cfg, &bucket, &key, store)).await??;
+        return Ok(());
+    }
+    // A regenerated thumbnail replaces an older one: remove (and purge) that copy.
+    if let Some(f) = previous {
+        retire(state, f.thumb_key, f.thumb_store, &key).await;
     }
     Ok(())
+}
+
+/// Delete a thumbnail that was just replaced by `new_key` (no-op if it is the same).
+async fn retire(state: &State, old: Option<String>, store: Option<ThumbStore>, new_key: &str) {
+    let (Some(old), Some(store)) = (old, store) else {
+        return;
+    };
+    if old == new_key {
+        return;
+    }
+    let (cfg, bucket, k) = (state.cfg.clone(), state.bucket.clone(), old.clone());
+    match web::block(move || remove(&cfg, &bucket, &k, store)).await {
+        Ok(Ok(())) => {
+            if store == ThumbStore::S3 {
+                state.purge_later(vec![state.cfg.file_url(&old)]);
+            }
+        }
+        Ok(Err(e)) => log::warn!("could not delete old thumbnail {old}: {e}"),
+        Err(e) => log::warn!("could not delete old thumbnail {old}: {e}"),
+    }
 }
 
 /// Render a JPEG thumbnail for a local file.
@@ -233,7 +270,11 @@ pub fn render(cfg: &Config, source: &Path, content_type: &str) -> Result<Vec<u8>
         .as_deref()
         .filter(|_| ffmpeg_thumbnail(content_type))
     {
-        render_ffmpeg(ff, source)
+        // ffmpeg only extracts a frame; crop and encoding are shared with images.
+        let frame = render_ffmpeg(ff, source)?;
+        let r = render_native(&frame, cfg.thumb_max_alloc);
+        let _ = std::fs::remove_file(&frame);
+        r
     } else {
         Err(format!("type {content_type} is not thumbnailable here"))
     }
@@ -250,11 +291,29 @@ fn render_native(source: &Path, max_alloc: u64) -> Result<Vec<u8>, String> {
     limits.max_image_height = Some(20_000);
     reader.limits(limits);
     let img = reader.decode().map_err(|e| e.to_string())?;
-    encode_jpeg(&img.thumbnail(SIZE, SIZE))
+    encode_jpeg(&crop_to_tile(&img))
 }
 
-/// Flatten transparency onto white and encode as JPEG q80.
-fn encode_jpeg(img: &image::DynamicImage) -> Result<Vec<u8>, String> {
+/// Centre-crop to 4:3 and scale down to 360×270. Smaller images are only cropped,
+/// never upscaled.
+fn crop_to_tile(img: &DynamicImage) -> DynamicImage {
+    let (w, h) = (img.width().max(1), img.height().max(1));
+    let (cw, ch) = if u64::from(w) * 3 > u64::from(h) * 4 {
+        ((h * 4 / 3).clamp(1, w), h)
+    } else {
+        (w, (w * 3 / 4).clamp(1, h))
+    };
+    let cropped = img.crop_imm((w - cw) / 2, (h - ch) / 2, cw, ch);
+    if cw > THUMB_W {
+        cropped.resize_exact(THUMB_W, THUMB_H, FilterType::Triangle)
+    } else {
+        cropped
+    }
+}
+
+/// Flatten transparency onto white and encode as a progressive 4:2:0 JPEG with
+/// optimized Huffman tables.
+fn encode_jpeg(img: &DynamicImage) -> Result<Vec<u8>, String> {
     let rgba = img.to_rgba8();
     let rgb = RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
         let p = rgba.get_pixel(x, y);
@@ -262,15 +321,23 @@ fn encode_jpeg(img: &image::DynamicImage) -> Result<Vec<u8>, String> {
         let blend = |c: u8| ((u32::from(c) * a + 255 * (255 - a)) / 255) as u8;
         Rgb([blend(p[0]), blend(p[1]), blend(p[2])])
     });
-    let mut buf = Cursor::new(Vec::new());
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 80)
-        .encode_image(&rgb)
+    let (w, h) = (
+        u16::try_from(rgb.width()).map_err(|_| "thumbnail too wide")?,
+        u16::try_from(rgb.height()).map_err(|_| "thumbnail too tall")?,
+    );
+    let mut out = Vec::new();
+    let mut enc = jpeg_encoder::Encoder::new(&mut out, QUALITY);
+    enc.set_sampling_factor(jpeg_encoder::SamplingFactor::R_4_2_0);
+    enc.set_progressive(true);
+    enc.set_optimized_huffman_tables(true);
+    enc.encode(rgb.as_raw(), w, h, jpeg_encoder::ColorType::Rgb)
         .map_err(|e| e.to_string())?;
-    Ok(buf.into_inner())
+    Ok(out)
 }
 
-fn render_ffmpeg(ffmpeg: &Path, source: &Path) -> Result<Vec<u8>, String> {
-    let out = source.with_extension("thumb.jpg");
+/// Extract one frame as PNG (at most 960 px, never upscaled); returns its path.
+fn render_ffmpeg(ffmpeg: &Path, source: &Path) -> Result<PathBuf, String> {
+    let out = source.with_extension("frame.png");
     for seek in ["1", "0"] {
         let _ = std::fs::remove_file(&out);
         let mut child = Command::new(ffmpeg)
@@ -289,9 +356,9 @@ fn render_ffmpeg(ffmpeg: &Path, source: &Path) -> Result<Vec<u8>, String> {
                 "-frames:v",
                 "1",
                 "-vf",
-                "scale=320:320:force_original_aspect_ratio=decrease",
-                "-q:v",
-                "4",
+                "scale='min(960,iw)':'min(960,ih)':force_original_aspect_ratio=decrease",
+                "-update",
+                "1",
             ])
             .arg(&out)
             .stdin(Stdio::null())
@@ -311,12 +378,9 @@ fn render_ffmpeg(ffmpeg: &Path, source: &Path) -> Result<Vec<u8>, String> {
             }
             std::thread::sleep(Duration::from_millis(100));
         };
-        if status.is_some_and(|s| s.success())
-            && let Ok(bytes) = std::fs::read(&out)
-            && !bytes.is_empty()
+        if status.is_some_and(|s| s.success()) && std::fs::metadata(&out).is_ok_and(|m| m.len() > 0)
         {
-            let _ = std::fs::remove_file(&out);
-            return Ok(bytes);
+            return Ok(out);
         }
     }
     let _ = std::fs::remove_file(&out);
@@ -331,16 +395,22 @@ pub struct BackfillReport {
     pub failed: usize,
 }
 
-/// Generate thumbnails for files that have none (imported or adopted files).
+/// Generate thumbnails for files that have none (imported or adopted files). With
+/// `rebuild`, also remake thumbnails of an older format version (new key, then the old
+/// copy is deleted, so an interrupted run is safe to repeat).
 pub async fn backfill(
     state: &State,
     user_id: Option<i64>,
+    rebuild: bool,
     dry_run: bool,
 ) -> AppResult<BackfillReport> {
     let mut rep = BackfillReport::default();
-    let files = state.db.files_needing_thumbs(user_id).await?;
+    let files = state.db.files_for_thumbs(user_id, rebuild).await?;
     let store = state.cfg.thumb_storage;
     for f in files {
+        if f.thumb_key.as_deref().is_some_and(is_current) {
+            continue;
+        }
         if !wanted(&state.cfg, &f.content_type) {
             rep.skipped += 1;
             continue;
@@ -351,18 +421,21 @@ pub async fn backfill(
             continue;
         }
         let (cfg, bucket) = (state.cfg.clone(), state.bucket.clone());
-        let (key, name, ct) = (f.object_key.clone(), f.name.clone(), f.content_type.clone());
+        let (key, ct) = (f.object_key.clone(), f.content_type.clone());
+        let tk = fresh_key(&f.name);
+        let k2 = tk.clone();
         let res = web::block(move || {
             let bytes = render_from_bucket(&cfg, &bucket, &key, &ct)?;
-            save(&cfg, &bucket, &name, &bytes, store).map_err(|e| e.to_string())
+            save(&cfg, &bucket, &k2, &bytes, store).map_err(|e| e.to_string())
         })
         .await?;
         match res {
-            Ok(tk) => {
+            Ok(()) => {
                 state
                     .db
-                    .file_set_thumb(f.name.clone(), Some((tk, store)))
+                    .file_set_thumb(f.name.clone(), Some((tk.clone(), store)))
                     .await?;
+                retire(state, f.thumb_key.clone(), f.thumb_store, &tk).await;
                 println!("thumbnail made for {}", f.name);
                 rep.made += 1;
             }
@@ -400,10 +473,11 @@ pub async fn relocate(state: &State, to: ThumbStore, dry_run: bool) -> AppResult
             rep.moved += 1;
             continue;
         }
+        // Same key in the new place (the URL changes with the location anyway).
         let (cfg, bucket, name, k) = (
             state.cfg.clone(),
             state.bucket.clone(),
-            row.name.clone(),
+            key.clone(),
             key.clone(),
         );
         let copied = web::block(move || {
@@ -424,7 +498,9 @@ pub async fn relocate(state: &State, to: ThumbStore, dry_run: bool) -> AppResult
                     r?
                 }
             };
-            save(&cfg, &bucket, &name, &bytes, to).map_err(|e| e.to_string())
+            save(&cfg, &bucket, &name, &bytes, to)
+                .map(|()| name)
+                .map_err(|e| e.to_string())
         })
         .await?;
         let new_key = match copied {
@@ -470,12 +546,59 @@ mod tests {
         img.save(&src).unwrap();
         let jpg = render_native(&src, 256 << 20).unwrap();
         let back = image::load_from_memory(&jpg).unwrap();
-        assert_eq!((back.width(), back.height()), (320, 160));
+        assert_eq!(
+            (back.width(), back.height()),
+            (THUMB_W, THUMB_H),
+            "4:3 crop"
+        );
         assert_eq!(&jpg[..2], &[0xFF, 0xD8]);
+        assert!(
+            jpg.windows(2).any(|w| w == [0xFF, 0xC2]),
+            "progressive (SOF2)"
+        );
+        // Portrait and tiny sources: cropped to 4:3, never upscaled.
+        let tall = dir.join("tall.png");
+        image::RgbImage::from_pixel(300, 900, Rgb([9, 9, 9]))
+            .save(&tall)
+            .unwrap();
+        let t = image::load_from_memory(&render_native(&tall, 256 << 20).unwrap()).unwrap();
+        assert_eq!((t.width(), t.height()), (300, 225));
+        let tiny = dir.join("tiny.png");
+        image::RgbImage::from_pixel(40, 30, Rgb([9, 9, 9]))
+            .save(&tiny)
+            .unwrap();
+        let t = image::load_from_memory(&render_native(&tiny, 256 << 20).unwrap()).unwrap();
+        assert_eq!((t.width(), t.height()), (40, 30));
         // a non-image is rejected cleanly
         let bad = dir.join("bad.png");
         std::fs::write(&bad, b"not an image").unwrap();
         assert!(render_native(&bad, 256 << 20).is_err());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The new encoder must beat the old one (320 px, q80, no subsampling) on a
+    /// photo-like image while storing more pixels.
+    #[test]
+    fn thumbnails_are_lighter_than_before() {
+        let photo = DynamicImage::ImageRgb8(image::RgbImage::from_fn(1600, 1200, |x, y| {
+            let n = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) % 37;
+            Rgb([
+                ((x / 7 + n) % 256) as u8,
+                ((y / 5 + n) % 256) as u8,
+                (((x + y) / 9) % 256) as u8,
+            ])
+        }));
+        let mut old = std::io::Cursor::new(Vec::new());
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut old, 80)
+            .encode_image(&photo.thumbnail(320, 320).to_rgb8())
+            .unwrap();
+        let new = encode_jpeg(&crop_to_tile(&photo)).unwrap();
+        let old = old.into_inner();
+        println!(
+            "old {} bytes (320×240), new {} bytes (360×270)",
+            old.len(),
+            new.len()
+        );
+        assert!(new.len() < old.len(), "old {} new {}", old.len(), new.len());
     }
 }

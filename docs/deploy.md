@@ -105,11 +105,24 @@ to any provider's API. Purges are best effort: failures are logged and never blo
 
 ### Thumbnails
 
-`OGARI_THUMB_STORAGE=local` (default) keeps thumbnails in `DATA_DIR/thumbs`. The panel
-serves them at `<BASE_URL>/thumbs/<name>.jpg`, so include `./data` in your backups. With
-`s3`, they go to `thumbs/<name>.jpg` in the bucket and are served from `PUBLIC_URL`. To
-switch later, run `ogari thumbs relocate --to local|s3` and change the variable; each file
-remembers where its thumbnail lives.
+Thumbnails are 360×270 progressive JPEGs, cropped to the dashboard tile's 4:3 shape. Each
+one gets a fresh key (`thumbs/<name>.t2-<tag>.jpg`), so a regenerated thumbnail is a new
+URL and long-lived caches never show a stale one.
+
+- **Where:** `OGARI_THUMB_STORAGE=local` (the default) keeps them in `DATA_DIR/thumbs`,
+  served by the panel at `<BASE_URL>/thumbs/…`, so include `./data` in your backups. With
+  `s3` they go to the bucket and are served from `PUBLIC_URL`. To switch later, run
+  `ogari thumbs relocate --to local|s3` and change the variable. Each file remembers where
+  its thumbnail lives.
+- **Which types:** the default image thumbnails JPEG, PNG, GIF, WebP and BMP. **Video,
+  AVIF, HEIC/HEIF and TIFF need the `-ffmpeg` image** (or `OGARI_FFMPEG_PATH` pointing at an
+  ffmpeg binary). After switching, run `ogari thumbs backfill` to fill in the ones that
+  were missing.
+- **Older thumbnails** (made before 0.2 at `thumbs/<name>.jpg`) keep working.
+  `ogari thumbs backfill --rebuild` remakes them in the lighter format and deletes the old
+  copies. It's safe to run again.
+- **Per file:** the dashboard's **Edit** dialog can regenerate one thumbnail, rename the
+  download name, and (for admins) quarantine or release a file.
 
 ## 3. `.env`
 
@@ -152,14 +165,20 @@ Both ports are published on `127.0.0.1` only. Configure the proxy:
 
 ### Images
 
-`ghcr.io/minoplhy/ogari`, multi-arch (`linux/amd64`, `linux/arm64`), static binary in a
-`scratch` image.
+`ghcr.io/minoplhy/ogari`, multi-arch (`linux/amd64`, `linux/arm64`), in two variants:
 
-| Trigger | Image tags |
+- **default:** a static binary in an empty `scratch` image (smallest, nothing else inside)
+- **`-ffmpeg`:** the same binary on Alpine with ffmpeg, which adds thumbnails for video,
+  AVIF, HEIC/HEIF and TIFF
+
+| Trigger | Image tags (each also with `-ffmpeg`) |
 |---|---|
 | push to `master` | `dev`, `sha-<short commit>` |
 | git tag `v1.2.3` | `1.2.3`, `1.2`, `1`, `latest` |
 | git tag `v1.2.3-rc.1` | `1.2.3-rc.1` only (pre-releases never move `latest`) |
+
+Choose one in `.env`, e.g. `OGARI_TAG=latest-ffmpeg`. To build it yourself, uncomment
+`target: ffmpeg` in `compose.build.yaml`.
 
 Pin `X.Y` in production and update deliberately. `dev` follows `master` and can break.
 

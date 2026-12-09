@@ -279,9 +279,9 @@ pub async fn reconcile(args: &[String]) -> Result<(), String> {
 }
 
 pub async fn thumbs(args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: ogari thumbs backfill [--user USER] [--dry-run]\n       \
+    const USAGE: &str = "usage: ogari thumbs backfill [--user USER] [--rebuild] [--dry-run]\n       \
                          ogari thumbs relocate --to local|s3 [--dry-run]";
-    let a = Args::parse(args, &["user", "to"], &["dry-run"])?;
+    let a = Args::parse(args, &["user", "to"], &["dry-run", "rebuild"])?;
     match a.positional.first().map(String::as_str) {
         Some("backfill") => {}
         Some("relocate") => {
@@ -324,7 +324,7 @@ pub async fn thumbs(args: &[String]) -> Result<(), String> {
         ),
         None => None,
     };
-    let rep = thumbs::backfill(&state, user_id, a.has("dry-run"))
+    let rep = thumbs::backfill(&state, user_id, a.has("rebuild"), a.has("dry-run"))
         .await
         .map_err(s)?;
     println!(

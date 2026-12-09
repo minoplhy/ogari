@@ -8,6 +8,8 @@ services:
   ogari:
     # Tags: latest (newest release), X.Y / X.Y.Z (pinned, recommended for production),
     # dev (every push to master). Set OGARI_TAG in .env to choose.
+    # Add -ffmpeg (latest-ffmpeg, dev-ffmpeg, 0.2-ffmpeg) for the variant with ffmpeg:
+    # thumbnails for video, AVIF, HEIC/HEIF and TIFF.
     image: ghcr.io/minoplhy/ogari:${OGARI_TAG:-latest}
     # ./data must be writable by this uid:gid. Either `sudo chown -R 1000:1000 ./data`, or
     # set OGARI_UID/OGARI_GID in .env to the folder's owner (e.g. the output of `id -u`).

@@ -185,10 +185,11 @@ impl Bucket {
         }
     }
 
-    /// Origin (`scheme://host[:port]`) browsers talk to for presigned requests.
+    /// Origin (`scheme://host[:port]`) browsers talk to for presigned requests, taken
+    /// from a real presigned URL so it can never differ from what the browser contacts.
     pub fn browser_origin(&self) -> String {
-        let (url, _, _) = self.target("");
-        url::Url::parse(&url)
+        let probe = self.presign_put("ogari-origin-probe", &ObjectMeta::default(), 0, 60);
+        url::Url::parse(&probe)
             .map(|u| u.origin().ascii_serialization())
             .unwrap_or_default()
     }
@@ -353,8 +354,17 @@ impl Bucket {
 
     /// Rewrite an object's metadata in place (server-side copy onto itself).
     pub fn copy_replace_meta(&self, rel: &str, meta: &ObjectMeta) -> Result<(), S3Error> {
-        let full = self.full_key(rel);
-        let source = format!("/{}/{}", self.cfg.bucket, sigv4::uri_encode(&full, false));
+        self.copy_object(rel, rel, meta)
+    }
+
+    /// Server-side copy `src` → `dst` with fresh metadata (the source is kept).
+    pub fn copy_object(&self, src: &str, dst: &str, meta: &ObjectMeta) -> Result<(), S3Error> {
+        let source = format!(
+            "/{}/{}",
+            self.cfg.bucket,
+            sigv4::uri_encode(&self.full_key(src), false)
+        );
+        let full = self.full_key(dst);
         let mut h = meta.headers();
         h.push(("x-amz-copy-source".into(), source));
         h.push(("x-amz-metadata-directive".into(), "REPLACE".into()));

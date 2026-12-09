@@ -132,7 +132,7 @@ pub fn bind(state: &State) -> std::io::Result<Bound> {
                 let st = st.clone();
                 App::new()
                     .app_data(web::Data::new(st.clone()))
-                    .wrap(middleware::security_headers::short())
+                    .wrap(middleware::security_headers::short(&st.cfg))
                     .configure(|c| configure_short(c, &st, None))
                     .default_service(web::to(handlers::short::not_found))
             })

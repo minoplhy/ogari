@@ -12,6 +12,7 @@ mod mock_s3;
 mod cdn;
 mod devserver;
 mod direct;
+mod edit;
 mod flows;
 mod import;
 mod oidc;

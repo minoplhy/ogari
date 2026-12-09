@@ -52,6 +52,19 @@ pub fn api_routes(c: &mut web::ServiceConfig) {
             web::post().to(files::direct_complete),
         )
         .route("/files/direct/{id}", web::delete().to(files::direct_abort))
+        .route(
+            "/files/{name}/quarantine",
+            web::post().to(files::quarantine),
+        )
+        .route(
+            "/files/{name}/unquarantine",
+            web::post().to(files::unquarantine),
+        )
+        .route(
+            "/files/{name}/thumbnail",
+            web::post().to(files::regenerate_thumbnail),
+        )
+        .route("/files/{name:.*}", web::patch().to(files::edit))
         .route("/files/{name:.*}", web::delete().to(files::delete))
         // chibisafe v6 compatibility
         .route("/upload", web::post().to(compat_v6::upload))

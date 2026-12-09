@@ -15,8 +15,10 @@ A small self-hosted **file host** and **URL shortener** in one Rust binary.
 - **Migrates** chibisafe v6 (users, API keys, files, quotas) and chhoto-url (slugs and hit
   counts), so old file links, old ShareX configs and old short links keep working.
 
-Single static binary, SQLite, vanilla JS/CSS front end with no inline scripts, strict CSP,
-works under any sub-path (`https://xx.com/ogaripanel`).
+Single static binary, SQLite, vanilla JS/CSS front end with no inline scripts (so a
+strict CSP works: opt-in with `OGARI_CSP=on`), works under any sub-path
+(`https://xx.com/ogaripanel`). An `-ffmpeg` image variant adds video, AVIF and HEIC
+thumbnails.
 
 ## How it fits together
 

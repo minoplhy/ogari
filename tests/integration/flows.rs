@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use super::harness::{ADMIN_PW, Client, Opts, eventually, png, spawn};
+use super::harness::{ADMIN_PW, Client, Opts, eventually, png, spawn, thumb_key_of};
 
 #[test]
 fn auth_csrf_and_uploads() {
@@ -63,9 +63,13 @@ fn auth_csrf_and_uploads() {
 
     // Thumbnail is generated in the background, stored locally by default and served
     // by the panel (not the bucket).
-    let thumb = format!("thumbs/{name}.jpg");
+    let thumb = thumb_key_of(&app, &name).expect("thumbnail not created");
+    assert!(
+        ogari::domain::thumb::is_current(&thumb),
+        "fresh versioned key: {thumb}"
+    );
     let local = app.data_dir.join(&thumb);
-    assert!(eventually(|| local.exists()), "thumbnail not created");
+    assert!(eventually(|| local.exists()), "thumbnail not written");
     assert!(
         app.s3.get(&thumb).is_none(),
         "local storage keeps the bucket clean"
@@ -80,7 +84,9 @@ fn auth_csrf_and_uploads() {
     assert_eq!(&t.body[..2], &[0xFF, 0xD8]);
     assert!(t.header("cache-control").unwrap().contains("immutable"));
     // Only recorded thumbnails are served, and odd names never reach the filesystem.
+    let legacy = ogari::domain::thumb::legacy_thumb_key(&name);
     for bad in [
+        legacy.as_str(), // not the recorded key
         "thumbs/nope.png.jpg",
         "thumbs/..%2Fogari.db",
         "thumbs/.tmp-x.jpg",
@@ -134,13 +140,11 @@ fn auth_csrf_and_uploads() {
     assert_eq!(l["total"], 1);
     assert_eq!(c.get("api/files").json()["total"], 3);
 
-    // Security headers.
+    // Security headers: no CSP by default (OGARI_CSP is opt-in), the rest always.
     let page = c.get("files");
-    assert!(
-        page.header("content-security-policy")
-            .unwrap()
-            .contains("script-src 'self'")
-    );
+    assert!(page.header("content-security-policy").is_none());
+    assert_eq!(page.header("x-content-type-options").unwrap(), "nosniff");
+    assert_eq!(page.header("x-frame-options").unwrap(), "DENY");
     assert!(page.text().contains("<base href=\"/\">"));
     assert_eq!(c.get("static/js/app.js").status, 200);
 

@@ -30,9 +30,59 @@ impl ThumbStore {
     }
 }
 
-/// Thumbnail key (same shape for both locations): `thumbs/<name>.jpg`.
-pub fn thumb_key(name: &str) -> String {
+/// Current thumbnail format version (360×270 4:3 crop, progressive 4:2:0 JPEG).
+pub const THUMB_VERSION: u32 = 2;
+
+/// Key of thumbnails made before versioned keys: `thumbs/<name>.jpg`.
+pub fn legacy_thumb_key(name: &str) -> String {
     format!("thumbs/{name}.jpg")
+}
+
+/// A fresh thumbnail key `thumbs/<name>.t2-<tag>.jpg`. Every (re)generated thumbnail gets
+/// a new `tag` (lower-case alphanumerics, from the caller), so its URL is new and an
+/// `immutable` cache can never serve a stale image.
+pub fn new_thumb_key(name: &str, tag: &str) -> String {
+    format!("thumbs/{name}.t{THUMB_VERSION}-{tag}.jpg")
+}
+
+/// `t<version>[-<tag>]` (tag: lower-case alphanumerics); returns the version.
+fn is_version_tag(s: &str) -> Option<u32> {
+    let rest = s.strip_prefix('t')?;
+    let (version, tag) = rest.split_once('-').unwrap_or((rest, ""));
+    let tag_ok = tag
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    if version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit()) || !tag_ok {
+        return None;
+    }
+    version.parse().ok()
+}
+
+/// Whether a thumbnail key is of the current format version.
+pub fn is_current(key: &str) -> bool {
+    key.strip_suffix(".jpg")
+        .and_then(|k| k.rsplit_once('.'))
+        .and_then(|(_, tag)| is_version_tag(tag))
+        == Some(THUMB_VERSION)
+}
+
+/// File names a request for `thumbs/<file>` could belong to: `<file>` minus `.jpg`, and
+/// that minus a trailing version tag. Callers must still check the row's exact key.
+pub fn thumb_file_candidates(file: &str) -> Vec<String> {
+    let Some(stem) = file.strip_suffix(".jpg") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some((name, tag)) = stem.rsplit_once('.')
+        && is_version_tag(tag).is_some()
+        && local_file_name(name).is_some()
+    {
+        out.push(name.to_string());
+    }
+    if local_file_name(stem).is_some() {
+        out.push(stem.to_string());
+    }
+    out
 }
 
 /// File name of a local thumbnail (`<name>.jpg`) if `name` is safe to use as a path
@@ -56,7 +106,24 @@ mod tests {
         assert_eq!(ThumbStore::parse("LOCAL"), Some(ThumbStore::Local));
         assert_eq!(ThumbStore::parse("s3"), Some(ThumbStore::S3));
         assert_eq!(ThumbStore::parse("disk"), None);
-        assert_eq!(thumb_key("aB3.png"), "thumbs/aB3.png.jpg");
+        assert_eq!(legacy_thumb_key("aB3.png"), "thumbs/aB3.png.jpg");
+        let k = new_thumb_key("aB3.png", "x7k2q9");
+        assert_eq!(k, "thumbs/aB3.png.t2-x7k2q9.jpg");
+        assert!(is_current(&k) && !is_current("thumbs/aB3.png.jpg"));
+        // a tag starting with digits must not change the version
+        assert!(is_current(&new_thumb_key("aB3.png", "5oy98u")));
+        assert!(!is_current("thumbs/aB3.png.t1-abc.jpg"));
+        assert_eq!(
+            thumb_file_candidates("aB3.png.t2-x7k2q9.jpg"),
+            vec!["aB3.png".to_string(), "aB3.png.t2-x7k2q9".to_string()]
+        );
+        assert_eq!(
+            thumb_file_candidates("aB3.png.jpg"),
+            vec!["aB3.png".to_string()]
+        );
+        for bad in ["../x.jpg", "a/b.jpg", ".tmp-x.jpg", "x.png", "a b.jpg"] {
+            assert!(thumb_file_candidates(bad).is_empty(), "{bad}");
+        }
         assert_eq!(local_file_name("aB3.png").as_deref(), Some("aB3.png.jpg"));
         for bad in ["", "../x", "a/b", ".hidden", "a\\b", "a b", "%2e%2e"] {
             assert!(local_file_name(bad).is_none(), "{bad}");

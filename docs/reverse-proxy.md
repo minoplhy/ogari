@@ -60,6 +60,8 @@ cbs.example.com {
 ```nginx
 server {
     server_name cbs.example.com;
+    listen 443 ssl;
+    http2 on;                             # see "HTTP/2" below
     client_max_body_size 3g;
     proxy_request_buffering off;          # stream uploads to OGARI
     location / {
@@ -81,6 +83,44 @@ server {
 ```
 
 For a sub-path panel use `location /ogaripanel/ { proxy_pass http://127.0.0.1:4567; … }`.
+
+## HTTP/2
+
+Serve the panel over HTTP/2 or HTTP/3. Over HTTP/1.1 a browser opens only about 6
+connections per host, so a page of thumbnails competes with the dashboard's own requests.
+The dashboard already cancels the old page's thumbnails and asks for the next page first,
+but HTTP/2 removes the limit entirely. Caddy uses HTTP/2 and HTTP/3 by default. In nginx
+add `http2 on;` to the `listen … ssl` server.
+
+## Security headers (Content-Security-Policy)
+
+OGARI always sends `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`,
+`Cross-Origin-Opener-Policy` and `Permissions-Policy`. It does **not** send a
+Content-Security-Policy unless you ask for one, because proxies and CDNs often add their
+own, and **browsers enforce every CSP header at once**. Two policies quietly combine, and
+features break: for example, direct uploads to the bucket fail when one policy doesn't
+allow the bucket's origin.
+
+Set CSP in exactly one place:
+
+- **In OGARI:** `OGARI_CSP=on` sends a hardened policy that already allows
+  `OGARI_PUBLIC_URL` (images, video) and the bucket's upload origin (`connect-src`). For
+  extra upload or API origins, list them in `OGARI_CSP_CONNECT_EXTRA`, space-separated.
+  `OGARI_CSP=<policy>` sends your own policy verbatim.
+- **In the proxy:** for example, for a panel at `cbs.example.com`, files at
+  `share.example.com` and a B2 bucket in `eu-central-003`:
+
+  ```
+  default-src 'self'; script-src 'self'; style-src 'self';
+  img-src 'self' data: blob: https://share.example.com/;
+  media-src 'self' blob: https://share.example.com/;
+  connect-src 'self' https://s3.eu-central-003.backblazeb2.com;
+  object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'
+  ```
+
+  `connect-src` must contain the scheme and host of `OGARI_S3_ENDPOINT`, or with
+  `OGARI_S3_PATH_STYLE=false` `https://<bucket>.<endpoint>`. Otherwise dashboard uploads
+  fall back to going through the server.
 
 ## One port instead of two
 

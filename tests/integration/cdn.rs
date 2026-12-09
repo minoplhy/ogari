@@ -4,23 +4,21 @@
 
 use serde_json::json;
 
-use super::harness::{ADMIN_PW, Client, Opts, block_on, eventually, png, spawn};
+use super::harness::{ADMIN_PW, Client, Opts, block_on, eventually, png, spawn, thumb_key_of};
 use super::mock_cdn::{self, Hit};
 use ogari::services::thumbs::{self, ThumbStore};
 
-/// Upload a PNG, wait for its thumbnail, delete it; returns the file name.
-fn upload_and_delete(app: &super::harness::TestApp) -> String {
+/// Upload a PNG, wait for its thumbnail, delete it; returns (file name, thumbnail key).
+fn upload_and_delete(app: &super::harness::TestApp) -> (String, String) {
     let c = Client::new(&app.panel);
     c.login("admin", ADMIN_PW);
     let up = c
         .upload("api/files", "file", "p.png", "image/png", &png(64, 64), &[])
         .json();
     let name = up["name"].as_str().unwrap().to_string();
-    assert!(eventually(|| {
-        c.get("api/files").json()["items"][0]["thumbnailUrl"].is_string()
-    }));
+    let thumb = thumb_key_of(app, &name).expect("thumbnail");
     assert_eq!(c.delete(&format!("api/files/{name}")).status, 200);
-    name
+    (name, thumb)
 }
 
 fn wait_hits(st: &mock_cdn::CdnState, n: usize) -> Vec<Hit> {
@@ -44,7 +42,7 @@ fn purge_providers() {
         ],
         ..Opts::default()
     });
-    let name = upload_and_delete(&app);
+    let (name, _) = upload_and_delete(&app);
     let hits = wait_hits(&st, 1);
     assert_eq!(hits.len(), 1);
     assert_eq!(
@@ -70,7 +68,7 @@ fn purge_providers() {
         ],
         ..Opts::default()
     });
-    let name = upload_and_delete(&app);
+    let (name, thumb) = upload_and_delete(&app);
     let hits = wait_hits(&st, 1);
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, "/zones/zone1/purge_cache");
@@ -79,7 +77,7 @@ fn purge_providers() {
         body["files"],
         json!([
             format!("https://cdn.example/{name}"),
-            format!("https://cdn.example/thumbs/{name}.jpg")
+            format!("https://cdn.example/{thumb}")
         ])
     );
 
@@ -93,7 +91,7 @@ fn purge_providers() {
         ],
         ..Opts::default()
     });
-    let name = upload_and_delete(&app);
+    let (name, _) = upload_and_delete(&app);
     let hits = wait_hits(&st, 1);
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, "/purge");
@@ -121,7 +119,7 @@ fn relocate_thumbnails_and_reconcile_local() {
         .as_str()
         .unwrap()
         .to_string();
-    let key = format!("thumbs/{name}.jpg");
+    let key = thumb_key_of(&app, &name).expect("thumbnail");
     let local = app.data_dir.join(&key);
     assert!(eventually(|| local.exists()));
 

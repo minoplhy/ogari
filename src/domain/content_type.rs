@@ -13,6 +13,7 @@ pub fn guess_from_ext(ext: &str) -> Option<&'static str> {
         "bmp" => "image/bmp",
         "ico" => "image/x-icon",
         "heic" => "image/heic",
+        "heif" => "image/heif",
         "tif" | "tiff" => "image/tiff",
         "svg" => "image/svg+xml",
         "mp4" | "m4v" => "video/mp4",
@@ -118,7 +119,11 @@ pub fn native_thumbnail(ct: &str) -> bool {
 /// Types only ffmpeg can thumbnail.
 pub fn ffmpeg_thumbnail(ct: &str) -> bool {
     let e = essence(ct);
-    e.starts_with("video/") || matches!(e.as_str(), "image/avif" | "image/heic" | "image/tiff")
+    e.starts_with("video/")
+        || matches!(
+            e.as_str(),
+            "image/avif" | "image/heic" | "image/heif" | "image/tiff"
+        )
 }
 
 /// `Content-Disposition: inline` with the original name (RFC 6266 + RFC 5987).

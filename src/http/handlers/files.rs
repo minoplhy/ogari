@@ -258,6 +258,58 @@ pub async fn direct_abort(
 }
 
 #[derive(Deserialize)]
+pub struct EditBody {
+    original: Option<String>,
+}
+
+/// `PATCH api/files/{name}`: rename the display (download) name.
+pub async fn edit(
+    a: Auth,
+    s: web::Data<State>,
+    name: web::Path<String>,
+    body: web::Json<EditBody>,
+) -> AppResult<HttpResponse> {
+    let Some(original) = body.original.as_deref() else {
+        return Err(AppError::bad_request(
+            "nothing_to_change",
+            "send {\"original\": \"…\"}",
+        ));
+    };
+    let f = files::rename(&s, &a.user, &name, original).await?;
+    Ok(HttpResponse::Ok().json(f))
+}
+
+pub async fn quarantine(
+    a: Auth,
+    s: web::Data<State>,
+    name: web::Path<String>,
+) -> AppResult<HttpResponse> {
+    let f = files::set_quarantine(&s, &a.user, &name, true).await?;
+    Ok(HttpResponse::Ok().json(serde_json::json!({
+        "file": f,
+        "warning": "objects under quarantine/ are still publicly readable in a public bucket",
+    })))
+}
+
+pub async fn unquarantine(
+    a: Auth,
+    s: web::Data<State>,
+    name: web::Path<String>,
+) -> AppResult<HttpResponse> {
+    let f = files::set_quarantine(&s, &a.user, &name, false).await?;
+    Ok(HttpResponse::Ok().json(serde_json::json!({ "file": f })))
+}
+
+pub async fn regenerate_thumbnail(
+    a: Auth,
+    s: web::Data<State>,
+    name: web::Path<String>,
+) -> AppResult<HttpResponse> {
+    let url = files::regenerate_thumbnail(&s, &a.user, &name).await?;
+    Ok(HttpResponse::Accepted().json(serde_json::json!({ "queued": true, "thumbnailUrl": url })))
+}
+
+#[derive(Deserialize)]
 pub struct BulkBody {
     names: Vec<String>,
 }

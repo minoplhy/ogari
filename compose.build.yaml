@@ -6,5 +6,7 @@
 services:
   ogari:
     image: ogari:local
-    build: .
+    build:
+      context: .
+      # target: ffmpeg   # uncomment for the ffmpeg variant (video/AVIF/HEIC thumbnails)
     pull_policy: build

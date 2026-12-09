@@ -225,18 +225,15 @@ pub(crate) async fn finish(state: &State, user: &User, f: Finish) -> AppResult<S
     state.db.pending_remove(op).await?;
 
     let thumbnail_url = if thumbs::wanted(&state.cfg, &ctype) {
+        let key = thumbs::fresh_key(&name);
+        let url = thumbs::url(&state.cfg, &key, state.cfg.thumb_storage);
         let job = ThumbJob {
             name: name.clone(),
+            key,
             source: thumb_source,
             content_type: ctype.clone(),
         };
-        state.thumbs.try_enqueue(job).then(|| {
-            thumbs::url(
-                &state.cfg,
-                &thumbs::thumb_key(&name),
-                state.cfg.thumb_storage,
-            )
-        })
+        state.thumbs.try_enqueue(job).then_some(url)
     } else {
         discard(&thumb_source);
         None
@@ -287,6 +284,24 @@ pub async fn recover_pending(state: &State) -> AppResult<()> {
                         bucket.abort_multipart(&key, &id)?;
                     }
                     bucket.delete(&key)
+                })
+                .await?
+            }
+            // Quarantine move interrupted: keep the copy the row points to, drop the other.
+            ("move", row) => {
+                let (src, dst) = extra
+                    .as_deref()
+                    .and_then(|e| e.split_once('\n'))
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .unwrap_or_default();
+                let keep = row.map(|r| r.object_key);
+                web::block(move || {
+                    for k in [src, dst] {
+                        if !k.is_empty() && keep.as_deref() != Some(k.as_str()) {
+                            bucket.delete(&k)?;
+                        }
+                    }
+                    Ok::<_, crate::storage::s3::S3Error>(())
                 })
                 .await?
             }

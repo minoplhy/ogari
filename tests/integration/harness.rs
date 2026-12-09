@@ -356,6 +356,19 @@ pub fn png(w: u32, h: u32) -> Vec<u8> {
     out.into_inner()
 }
 
+/// The thumbnail key recorded for a file, once the worker has made it (waits ~5 s).
+pub fn thumb_key_of(app: &TestApp, name: &str) -> Option<String> {
+    let mut key = None;
+    eventually(|| {
+        key = block_on(app.state.db.file_by_name(name.to_string()))
+            .ok()
+            .flatten()
+            .and_then(|f| f.thumb_key);
+        key.is_some()
+    });
+    key
+}
+
 /// Poll until `f` returns true (max ~5 s).
 pub fn eventually(mut f: impl FnMut() -> bool) -> bool {
     for _ in 0..100 {

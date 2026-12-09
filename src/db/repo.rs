@@ -95,8 +95,13 @@ repository! {
     fn file_set_thumb(name: String, thumb: Option<(String, ThumbStore)>) -> bool;
     fn file_set_status(name: String, status: String, now: i64) -> bool;
     fn file_set_content_type(name: String, content_type: String) -> bool;
+    fn file_set_original(name: String, original: String) -> bool;
+    /// Move a file's record between `<name>` and `quarantine/<name>`.
+    fn file_set_quarantine(name: String, object_key: String, quarantined: bool) -> bool;
     fn file_objects() -> Vec<ObjectRow>;
-    fn files_needing_thumbs(user_id: Option<i64>) -> Vec<FileRec>;
+    /// Files without a thumbnail; with `include_existing`, every thumbnailable
+    /// candidate (not quarantined, object present).
+    fn files_for_thumbs(user_id: Option<i64>, include_existing: bool) -> Vec<FileRec>;
 
     fn link_insert(l: NewLink) -> i64;
     fn link_by_slug(slug: String) -> Option<Link>;

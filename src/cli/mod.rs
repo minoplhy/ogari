@@ -29,7 +29,8 @@ commands:
   reconcile [--json FILE] [--mark-missing] [--adopt-orphans --owner USER]
             [--delete-orphans --yes-delete] [--include-legacy] [--fix-thumbs]
             [--dry-run] [--online]
-  thumbs backfill [--user USER] [--dry-run]
+  thumbs backfill [--user USER] [--rebuild] [--dry-run]
+                  (--rebuild also remakes thumbnails of an older format)
   thumbs relocate --to local|s3 [--dry-run]
   healthcheck                        exit 0 if the local panel answers /api/health
   version

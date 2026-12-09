@@ -18,6 +18,7 @@ pub struct Obj {
     pub data: Vec<u8>,
     pub content_type: String,
     pub cache_control: Option<String>,
+    pub content_disposition: Option<String>,
 }
 
 /// In-progress multipart upload: (key, metadata, parts).
@@ -45,6 +46,7 @@ impl S3State {
                 data: data.to_vec(),
                 content_type: ct.to_string(),
                 cache_control: None,
+                content_disposition: None,
             },
         );
     }
@@ -311,6 +313,7 @@ async fn serve(req: HttpRequest, body: web::Bytes, st: web::Data<Arc<S3State>>) 
                 data: Vec::new(),
                 content_type: h("content-type").unwrap_or_default(),
                 cache_control: h("cache-control"),
+                content_disposition: h("content-disposition"),
             };
             st.uploads
                 .lock()
@@ -374,11 +377,20 @@ async fn serve(req: HttpRequest, body: web::Bytes, st: web::Data<Arc<S3State>>) 
             }
         }
         ("PUT", false) if h("x-amz-copy-source").is_some() => {
+            // `/<bucket>/<uri-encoded key>`
+            let src = h("x-amz-copy-source").unwrap_or_default();
+            let src_key = src
+                .trim_start_matches('/')
+                .split_once('/')
+                .map(|(_, k)| decode(k))
+                .unwrap_or_default();
             let mut objs = st.objects.lock().unwrap();
-            match objs.get_mut(&key) {
-                Some(o) => {
+            match objs.get(&src_key).cloned() {
+                Some(mut o) => {
                     o.content_type = h("content-type").unwrap_or_default();
                     o.cache_control = h("cache-control");
+                    o.content_disposition = h("content-disposition");
+                    objs.insert(key, o);
                     HttpResponse::Ok().body("<CopyObjectResult/>")
                 }
                 None => not_found(),
@@ -394,6 +406,7 @@ async fn serve(req: HttpRequest, body: web::Bytes, st: web::Data<Arc<S3State>>) 
                     data: body.to_vec(),
                     content_type: h("content-type").unwrap_or_default(),
                     cache_control: h("cache-control"),
+                    content_disposition: h("content-disposition"),
                 },
             );
             HttpResponse::Ok().insert_header(("etag", "\"x\"")).finish()

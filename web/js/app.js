@@ -7,9 +7,12 @@ const OGARI = (() => {
   let csrf = null;
   let me = null;
 
-  async function api(method, path, body) {
+  // opts: { signal, priority } (priority is a hint: 'high' | 'low'; ignored if unsupported)
+  async function api(method, path, body, opts) {
     const headers = { Accept: 'application/json' };
     const init = { method, headers, credentials: 'same-origin' };
+    if (opts && opts.signal) init.signal = opts.signal;
+    if (opts && opts.priority) init.priority = opts.priority;
     if (body instanceof FormData) {
       init.body = body;
     } else if (body !== undefined) {

@@ -127,7 +127,34 @@ pub async fn suite(db: Db) {
         .await
         .unwrap()
     );
-    assert_eq!(db.files_needing_thumbs(None).await.unwrap().len(), 2);
+    assert_eq!(db.files_for_thumbs(None, false).await.unwrap().len(), 2);
+    assert_eq!(db.files_for_thumbs(None, true).await.unwrap().len(), 3);
+    // rename and quarantine setters
+    assert!(
+        db.file_set_original("zz.txt".into(), "renamed.txt".into())
+            .await
+            .unwrap()
+    );
+    assert!(
+        db.file_set_quarantine("zz.txt".into(), "quarantine/zz.txt".into(), true)
+            .await
+            .unwrap()
+    );
+    let q = db.file_by_name("zz.txt".into()).await.unwrap().unwrap();
+    assert_eq!(
+        (q.original.as_str(), q.object_key.as_str(), q.quarantined),
+        ("renamed.txt", "quarantine/zz.txt", true)
+    );
+    assert!(
+        db.file_set_quarantine("zz.txt".into(), "zz.txt".into(), false)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !db.file_set_original("nope".into(), "x".into())
+            .await
+            .unwrap()
+    );
     let zz = db.file_by_name("zz.txt".into()).await.unwrap().unwrap();
     assert_eq!(zz.thumb_store, Some(ThumbStore::Local));
     let row = db
@@ -161,7 +188,8 @@ pub async fn suite(db: Db) {
             .thumb_store,
         None
     );
-    assert_eq!(db.files_needing_thumbs(None).await.unwrap().len(), 3);
+    assert_eq!(db.files_for_thumbs(None, false).await.unwrap().len(), 3);
+    assert_eq!(db.files_for_thumbs(None, true).await.unwrap().len(), 3);
     assert!(
         db.file_set_status("zz.txt".into(), "missing".into(), 5)
             .await
