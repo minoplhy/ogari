@@ -60,6 +60,12 @@ pub struct Report {
     pub files_without_thumbnail: usize,
     pub quarantine_unmapped: Vec<ObjectEntry>,
     pub legacy: BTreeMap<String, usize>,
+    /// Objects under prefixes OGARI leaves alone (`.well-known/`, `OGARI_RECONCILE_IGNORE`).
+    #[serde(default)]
+    pub ignored: BTreeMap<String, usize>,
+    /// True when this was a projection for an import dry run (not saved).
+    #[serde(default)]
+    pub projected: bool,
     pub versions: Option<VersionSample>,
     pub actions: Vec<String>,
 }
@@ -87,6 +93,22 @@ pub struct Options {
     pub include_legacy: bool,
     pub fix_thumbs: bool,
     pub dry_run: bool,
+    /// Key prefixes that belong to something else (never orphans, never touched).
+    pub ignore_prefixes: Vec<String>,
+    /// Import dry run: a what-if report that is neither repaired nor saved…
+    pub projection: bool,
+    /// …in which these keys count as if they already had rows.
+    pub assume_mapped: HashSet<String>,
+}
+
+impl Options {
+    /// Defaults with the configured ignore list.
+    pub fn for_config(cfg: &crate::config::Config) -> Self {
+        Self {
+            ignore_prefixes: cfg.reconcile_ignore.clone(),
+            ..Self::default()
+        }
+    }
 }
 
 /// `*.jpg` files directly inside the local thumbnail directory (missing dir = none).
@@ -127,8 +149,9 @@ pub async fn run(
     let mut rep = Report {
         generated_at: now(),
         bucket_objects: listed.len(),
-        db_files: rows.len(),
+        db_files: rows.len() + opts.assume_mapped.len(),
         versions,
+        projected: opts.projection,
         ..Report::default()
     };
     let in_bucket: HashMap<&str, u64> = listed.iter().map(|o| (o.key.as_str(), o.size)).collect();
@@ -158,7 +181,15 @@ pub async fn run(
             size: o.size,
             last_modified: o.last_modified.clone(),
         };
-        if let Some(r) = by_key.get(o.key.as_str()) {
+        if let Some(p) = opts
+            .ignore_prefixes
+            .iter()
+            .find(|p| o.key.starts_with(p.as_str()))
+        {
+            *rep.ignored.entry(p.clone()).or_insert(0) += 1;
+        } else if opts.assume_mapped.contains(&o.key) {
+            rep.mapped += 1;
+        } else if let Some(r) = by_key.get(o.key.as_str()) {
             rep.mapped += 1;
             if r.size >= 0 && r.size as u64 != o.size {
                 rep.size_mismatches.push(SizeMismatch {
@@ -203,6 +234,9 @@ pub async fn run(
         }
     }
 
+    if rep.projected {
+        return Ok(rep); // a what-if for an import dry run: no repairs, not saved
+    }
     repair(db, &bucket, thumb_dir, opts, &rows, &mut rep).await?;
     db.meta_set(
         REPORT_KEY.into(),
@@ -288,7 +322,13 @@ async fn repair(
             keys.extend(
                 all.into_iter()
                     .map(|o| o.key)
-                    .filter(|k| LEGACY_PREFIXES.iter().any(|p| k.starts_with(p))),
+                    .filter(|k| LEGACY_PREFIXES.iter().any(|p| k.starts_with(p)))
+                    .filter(|k| {
+                        !opts
+                            .ignore_prefixes
+                            .iter()
+                            .any(|p| k.starts_with(p.as_str()))
+                    }),
             );
         }
         for k in keys {
@@ -331,7 +371,11 @@ async fn repair(
 
 /// Human-readable summary for the CLI.
 pub fn summary(rep: &Report) -> String {
-    let mut s = format!(
+    let mut s = String::new();
+    if rep.projected {
+        s.push_str("(projection: as it would look after this import)\n");
+    }
+    s += &format!(
         "bucket objects: {}\ndb files: {}\nmapped: {}\nmissing objects: {}\nsize mismatches: {}\n\
          orphans: {}\nthumbnails: {} in bucket (dangling {}), {} local (dangling {}); \
          missing {}, files without: {}\n\
@@ -350,6 +394,17 @@ pub fn summary(rep: &Report) -> String {
         rep.files_without_thumbnail,
         rep.quarantine_unmapped.len(),
     );
+    for (p, n) in &rep.ignored {
+        s.push_str(&format!(
+            "left alone {p}: {n} object(s) (not OGARI's; never reported or touched)\n"
+        ));
+    }
+    for q in rep.quarantine_unmapped.iter().take(20) {
+        s.push_str(&format!(
+            "  unmapped quarantine: {} ({} bytes)\n",
+            q.key, q.size
+        ));
+    }
     for (p, n) in &rep.legacy {
         s.push_str(&format!(
             "legacy {p}: {n} object(s) (old chibisafe v7 copies, safe to clean up)\n"

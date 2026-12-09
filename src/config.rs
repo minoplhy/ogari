@@ -185,6 +185,8 @@ pub struct Config {
     pub disable_password_login: bool,
     pub oidc: Vec<OidcProviderConfig>,
     pub reconcile_interval_hours: u64,
+    /// Bucket key prefixes reconcile leaves alone (always includes `.well-known/`).
+    pub reconcile_ignore: Vec<String>,
     pub admin_password: Option<String>,
     pub session_days: i64,
 }
@@ -362,6 +364,16 @@ impl Config {
             thumb_max_alloc: env.num("THUMB_MAX_ALLOC_MB", 256)?.max(16) * mb,
             disable_password_login: env.bool("DISABLE_PASSWORD_LOGIN", false)?,
             reconcile_interval_hours: env.num("RECONCILE_INTERVAL_HOURS", 0)?,
+            reconcile_ignore: {
+                let mut v = vec![".well-known/".to_string()];
+                for p in env.opt("RECONCILE_IGNORE").unwrap_or_default().split(',') {
+                    let p = p.trim().trim_start_matches('/');
+                    if !p.is_empty() && !v.iter().any(|x| x == p) {
+                        v.push(p.to_string());
+                    }
+                }
+                v
+            },
             admin_password: env.opt("ADMIN_PASSWORD"),
             session_days: env.num("SESSION_DAYS", 14)?.clamp(1, 365) as i64,
         })

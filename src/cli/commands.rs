@@ -115,13 +115,20 @@ async fn offline_state() -> Result<State, String> {
     State::new(cfg, db, thumbs::ThumbQueue::disabled())
 }
 
-async fn post_import_check(state: &State) -> Result<(), String> {
+/// Consistency check after an import. For a dry run it is a projection: the keys the
+/// import would record count as mapped, and nothing is saved.
+async fn post_import_check(state: &State, dry_run_keys: Option<Vec<String>>) -> Result<(), String> {
     println!("\nchecking bucket ⇄ database consistency …");
+    let mut opts = reconcile::Options::for_config(&state.cfg);
+    if let Some(keys) = dry_run_keys {
+        opts.projection = true;
+        opts.assume_mapped = keys.into_iter().collect();
+    }
     let rep = reconcile::run(
         &state.db,
         state.bucket.clone(),
         &state.cfg.thumb_dir(),
-        &reconcile::Options::default(),
+        &opts,
     )
     .await
     .map_err(s)?;
@@ -150,6 +157,7 @@ pub async fn import(args: &[String]) -> Result<(), String> {
     };
     let state = offline_state().await?;
     let dry = a.has("dry-run");
+    let mut planned: Vec<String> = Vec::new();
     match a
         .positional
         .iter()
@@ -168,6 +176,7 @@ pub async fn import(args: &[String]) -> Result<(), String> {
             };
             let rep = crate::import::v6::import(&state, std::path::Path::new(path), &opts).await?;
             print!("{}", crate::import::v6::render(&rep, dry));
+            planned = rep.planned_keys;
         }
         ["chhoto", path] => {
             let owner = a.value("owner").ok_or("--owner USER is required")?;
@@ -183,7 +192,7 @@ pub async fn import(args: &[String]) -> Result<(), String> {
         }
     }
     if !a.has("no-reconcile") {
-        post_import_check(&state).await?;
+        post_import_check(&state, dry.then_some(planned)).await?;
     }
     Ok(())
 }
@@ -247,6 +256,7 @@ pub async fn reconcile(args: &[String]) -> Result<(), String> {
         include_legacy: a.has("include-legacy"),
         fix_thumbs: a.has("fix-thumbs"),
         dry_run: a.has("dry-run"),
+        ..reconcile::Options::for_config(&state.cfg)
     };
     let rep = reconcile::run(
         &state.db,

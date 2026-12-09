@@ -33,7 +33,8 @@ fn make_v6(path: &Path) {
           (4,'f4',3,'LocalF.bin','local.bin','application/octet-stream','5','h','ip',0,0,1706000000000,0),
           (5,'f5',1,'QuArAn.jpg','bad.jpg','image/jpeg','4','h','ip',1,0,1706000000000,1),
           (6,'f6',99,'OrPhAn.gif','orphan.gif','image/gif','4','h','ip',1,0,1706000000000,0),
-          (7,'f7',1,'HtMlPg.html','page.html','text/html','4','h','ip',1,0,1706000000000,0);
+          (7,'f7',1,'HtMlPg.html','page.html','text/html','4','h','ip',1,0,1706000000000,0),
+          (8,'f8',1,'QrOoT1.png','root.png','image/png','4','h','ip',1,0,1706000000000,1);
         INSERT INTO albums VALUES (1,'a'),(2,'b');
         INSERT INTO snippets VALUES (1,'s');
         "#,
@@ -51,6 +52,13 @@ fn v6_import_is_complete_safe_and_idempotent() {
         app.s3.put(k, b"data", "application/octet-stream");
     }
     app.s3.put("quarantine/QuArAn.jpg", b"evil", "image/jpeg");
+    // A quarantined file whose object was never moved under quarantine/.
+    app.s3.put("QrOoT1.png", b"root", "image/png");
+    // Not OGARI's: Matrix delegation served from the same bucket, and one real stray.
+    app.s3
+        .put(".well-known/matrix/server", b"{}", "application/json");
+    app.s3
+        .put("Stray0.bin", b"stray", "application/octet-stream");
     let src = app.data_dir.join("v6.sqlite");
     make_v6(&src);
     let uploads = app.data_dir.join("v6-uploads");
@@ -74,6 +82,35 @@ fn v6_import_is_complete_safe_and_idempotent() {
     assert_eq!(block_on(app.state.db.user_count()).unwrap(), 1);
     assert!(app.s3.get("LocalF.bin").is_none());
 
+    // The dry-run consistency check is a projection: what the import would map counts
+    // as mapped, `.well-known/` is left alone, and only the real stray remains.
+    let projected = block_on(ogari::services::reconcile::run(
+        &app.state.db,
+        app.state.bucket.clone(),
+        &app.state.cfg.thumb_dir(),
+        &ogari::services::reconcile::Options {
+            projection: true,
+            assume_mapped: dry.planned_keys.iter().cloned().collect(),
+            ..ogari::services::reconcile::Options::for_config(&app.state.cfg)
+        },
+    ))
+    .unwrap();
+    let keys: Vec<&str> = projected.orphans.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, vec!["Stray0.bin"], "{projected:?}");
+    assert_eq!(projected.ignored.get(".well-known/"), Some(&1));
+    assert!(projected.quarantine_unmapped.is_empty());
+    assert!(projected.projected);
+    assert!(
+        block_on(
+            app.state
+                .db
+                .meta_get(ogari::services::reconcile::REPORT_KEY.into())
+        )
+        .unwrap()
+        .is_none(),
+        "a projection is never saved"
+    );
+
     let rep = run(false);
     let text = ogari::import::v6::render(&rep, false);
     assert_eq!(rep.users_created.len(), 3, "{text}");
@@ -81,7 +118,12 @@ fn v6_import_is_complete_safe_and_idempotent() {
     assert_eq!(rep.files_imported, 5, "{text}"); // png, jpg, local, orphan, html
     assert_eq!(rep.files_uploaded_from_disk, 1);
     assert_eq!(rep.files_missing, vec!["MnOpQr.txt".to_string()]);
-    assert_eq!(rep.quarantined_imported, 1);
+    assert_eq!(rep.quarantined_imported, 2);
+    assert_eq!(rep.quarantine_at_root, 1);
+    assert!(
+        text.contains("files from missing users go to: owner1 (the v6 owner)"),
+        "{text}"
+    );
     assert_eq!(rep.orphans_reassigned, 1);
     assert_eq!(rep.content_types_fixed, 1);
     assert!(
@@ -111,6 +153,10 @@ fn v6_import_is_complete_safe_and_idempotent() {
         .unwrap()
         .unwrap();
     assert!(q.quarantined && q.object_key == "quarantine/QuArAn.jpg");
+    let qr = block_on(db.file_by_name("QrOoT1.png".into()))
+        .unwrap()
+        .unwrap();
+    assert!(qr.quarantined && qr.object_key == "QrOoT1.png");
     assert_eq!(
         app.s3.get("HtMlPg.html").unwrap().content_type,
         "text/plain; charset=utf-8"
@@ -145,7 +191,7 @@ fn v6_import_is_complete_safe_and_idempotent() {
     let again = run(false);
     assert_eq!(again.users_created.len(), 0);
     assert_eq!(again.users_existing.len(), 3);
-    assert_eq!(again.files_existing, 6);
+    assert_eq!(again.files_existing, 7);
     assert_eq!(again.api_keys_imported, 0);
 }
 

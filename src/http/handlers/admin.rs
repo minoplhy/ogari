@@ -164,7 +164,7 @@ pub async fn storage_check(_a: AdminAuth, s: web::Data<State>) -> AppResult<Http
         &s.db,
         s.bucket.clone(),
         &s.cfg.thumb_dir(),
-        &reconcile::Options::default(),
+        &reconcile::Options::for_config(&s.cfg),
     )
     .await?;
     if s.cfg.upload_mode == crate::config::UploadMode::Direct {

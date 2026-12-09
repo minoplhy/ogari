@@ -27,6 +27,10 @@ fn finds_and_repairs_drift() {
     );
 
     let run = |opts: Options| {
+        let opts = Options {
+            ignore_prefixes: app.state.cfg.reconcile_ignore.clone(),
+            ..opts
+        };
         block_on(reconcile::run(
             &app.state.db,
             app.state.bucket.clone(),
@@ -43,6 +47,8 @@ fn finds_and_repairs_drift() {
     app.s3.remove(&b);
     app.s3.put("thumbs/ghost.png.jpg", b"jpg", "image/jpeg");
     app.s3.put("chibisafe/uuid/old.png", b"v7", "image/png");
+    app.s3
+        .put(".well-known/matrix/client", b"{}", "application/json");
     let rep = run(Options::default());
     assert_eq!(rep.orphans.len(), 1);
     assert_eq!(rep.orphans[0].key, "stray.bin");
@@ -52,6 +58,7 @@ fn finds_and_repairs_drift() {
         vec!["thumbs/ghost.png.jpg".to_string()]
     );
     assert_eq!(rep.legacy.get("chibisafe/"), Some(&1));
+    assert_eq!(rep.ignored.get(".well-known/"), Some(&1), "never an orphan");
     assert!(!rep.is_clean());
 
     // Admin page shows the stored report.
@@ -100,6 +107,10 @@ fn finds_and_repairs_drift() {
         ..Options::default()
     });
     assert!(app.s3.get("chibisafe/uuid/old.png").is_none());
+    assert!(
+        app.s3.get(".well-known/matrix/client").is_some(),
+        "ignored prefixes are never deleted"
+    );
     assert!(app.s3.get(&a).is_some());
 }
 

@@ -94,7 +94,7 @@ pub async fn start(cfg: crate::config::Config, db: crate::db::Db) -> Result<Stat
                     &st.db,
                     st.bucket.clone(),
                     &st.cfg.thumb_dir(),
-                    &reconcile::Options::default(),
+                    &reconcile::Options::for_config(&st.cfg),
                 )
                 .await
                 {

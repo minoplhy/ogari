@@ -43,8 +43,14 @@ pub struct Report {
     pub quarantined_imported: usize,
     pub quarantined_deleted: usize,
     pub orphans_reassigned: usize,
+    /// Who receives files whose v6 user is gone.
+    pub orphan_owner: Option<String>,
+    /// Quarantined files found at the bucket root instead of `quarantine/<name>`.
+    pub quarantine_at_root: usize,
     pub content_types_fixed: usize,
     pub not_imported: Vec<(String, i64)>,
+    /// Bucket keys that are (or, in a dry run, would be) recorded.
+    pub planned_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -307,6 +313,7 @@ pub async fn import(state: &State, source: &Path, opts: &Options) -> Result<Repo
 
     // Owner for files whose v6 user is gone (FK violations / deleted users).
     let orphan_owner: i64 = if let Some(name) = &opts.orphans_to {
+        rep.orphan_owner = Some(name.clone());
         match db.user_by_name(name.clone()).await.map_err(es)? {
             Some(u) => u.id,
             None if opts.dry_run && data.users.iter().any(|u| &u.username == name) => -1,
@@ -317,8 +324,10 @@ pub async fn import(state: &State, source: &Path, opts: &Options) -> Result<Repo
         .iter()
         .find(|u| u.roles.iter().any(|r| r == "owner"))
     {
+        rep.orphan_owner = Some(format!("{} (the v6 owner)", owner.username));
         id_map.get(&owner.id).copied().unwrap_or(-1)
     } else if let Some(a) = db.user_first_admin().await.map_err(es)? {
+        rep.orphan_owner = Some(format!("{} (first OGARI admin)", a.username));
         a.id
     } else {
         -1
@@ -344,7 +353,7 @@ pub async fn import(state: &State, source: &Path, opts: &Options) -> Result<Repo
         if owner == -1 && !opts.dry_run {
             return Err("no owner for orphaned files; pass --orphans-to <user>".into());
         }
-        let key = if f.quarantine {
+        let mut key = if f.quarantine {
             format!("quarantine/{}", f.name)
         } else {
             f.name.clone()
@@ -378,14 +387,31 @@ pub async fn import(state: &State, source: &Path, opts: &Options) -> Result<Repo
         let present = if opts.skip_verify && f.is_s3 {
             true
         } else {
-            let b = state.bucket.clone();
-            let k = key.clone();
-            if let Some(h) = web::block(move || b.head(&k))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?
-            {
-                size = h.size as i64;
+            // Quarantined files are expected under quarantine/, but some v6 setups never
+            // moved the object: fall back to the bucket root.
+            let mut candidates = vec![key.clone()];
+            if f.quarantine {
+                candidates.push(f.name.clone());
+            }
+            let mut found = None;
+            for k in candidates {
+                let b = state.bucket.clone();
+                let kk = k.clone();
+                if let Some(h) = web::block(move || b.head(&kk))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?
+                {
+                    found = Some((k, h.size));
+                    break;
+                }
+            }
+            if let Some((k, sz)) = found {
+                if k != key {
+                    rep.quarantine_at_root += 1;
+                    key = k;
+                }
+                size = sz as i64;
                 true
             } else {
                 let local = opts
@@ -437,6 +463,7 @@ pub async fn import(state: &State, source: &Path, opts: &Options) -> Result<Repo
             rep.content_types_fixed += 1;
         }
 
+        rep.planned_keys.push(key.clone());
         if !opts.dry_run {
             db.file_insert(NewFile {
                 name: f.name.clone(),
@@ -486,6 +513,26 @@ pub fn render(rep: &Report, dry_run: bool) -> String {
         rep.orphans_reassigned,
         rep.content_types_fixed,
     ));
+    if !rep.users_existing.is_empty() {
+        s.push_str(&format!(
+            "merged into existing OGARI accounts (same username; their files and API keys \
+             are added, their OGARI password is kept): {}\n",
+            rep.users_existing.join(", ")
+        ));
+    }
+    if rep.orphans_reassigned > 0
+        && let Some(o) = &rep.orphan_owner
+    {
+        s.push_str(&format!(
+            "files from missing users go to: {o} (choose with --orphans-to USER)\n"
+        ));
+    }
+    if rep.quarantine_at_root > 0 {
+        s.push_str(&format!(
+            "quarantined files found at the bucket root (not under quarantine/): {}\n",
+            rep.quarantine_at_root
+        ));
+    }
     if !rep.files_missing.is_empty() {
         s.push_str(&format!(
             "files NOT imported (object missing): {}\n",

@@ -4,6 +4,12 @@ Both importers open the source database **read-only**, never modify it, and are 
 run more than once (existing users, files and slugs are skipped). Stop `ogari serve` first.
 The importers take the data-directory lock; pass `--online` only if you know what you're doing.
 Each import ends with a bucket ⇄ database consistency report (skip with `--no-reconcile`).
+After a `--dry-run` it is a projection: the files the import would record count as mapped,
+so the orphans it lists are the real leftovers. Projections are never saved.
+
+Objects under `.well-known/` (and any prefix in `OGARI_RECONCILE_IGNORE`) belong to other
+things, such as Matrix delegation. They are listed as "left alone" and never adopted or deleted.
+Review the remaining orphans before running `--adopt-orphans` or `--delete-orphans`.
 
 ## chibisafe v6
 
