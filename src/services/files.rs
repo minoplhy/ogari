@@ -4,7 +4,8 @@
 use actix_web::web;
 use serde::Serialize;
 
-use super::State;
+use super::thumbs::{self, ThumbStore};
+use super::{State, uploads};
 use crate::db::{DbError, FileQuery, FileRec, Page, User};
 use crate::error::{AppError, AppResult};
 use crate::util::sha256_hex;
@@ -28,10 +29,20 @@ pub struct FileView {
     pub source: String,
 }
 
+/// Public URL of a file's thumbnail, wherever it is stored.
+pub fn thumb_url(state: &State, f: &FileRec) -> Option<String> {
+    let key = f.thumb_key.as_deref()?;
+    Some(thumbs::url(
+        &state.cfg,
+        key,
+        f.thumb_store.unwrap_or(ThumbStore::S3),
+    ))
+}
+
 pub fn view(state: &State, f: FileRec) -> FileView {
     FileView {
         url: state.cfg.file_url(&f.object_key),
-        thumbnail_url: f.thumb_key.as_deref().map(|k| state.cfg.file_url(k)),
+        thumbnail_url: thumb_url(state, &f),
         name: f.name,
         original: f.original,
         content_type: f.content_type,
@@ -78,9 +89,17 @@ pub async fn list(
 
 /// Delete a file's object(s), then its row; purge the CDN. Errors leave the row.
 pub async fn delete(state: &State, f: &FileRec) -> AppResult<()> {
+    let thumb = f
+        .thumb_key
+        .clone()
+        .map(|k| (k, f.thumb_store.unwrap_or(ThumbStore::S3)));
     let op = match state
         .db
-        .pending_add("delete".into(), f.object_key.clone(), f.thumb_key.clone())
+        .pending_add(
+            "delete".into(),
+            f.object_key.clone(),
+            thumb.as_ref().map(|(k, s)| uploads::thumb_ref(k, *s)),
+        )
         .await
     {
         Ok(id) => id,
@@ -92,12 +111,12 @@ pub async fn delete(state: &State, f: &FileRec) -> AppResult<()> {
         }
         Err(e) => return Err(e.into()),
     };
-    let bucket = state.bucket.clone();
-    let (key, thumb) = (f.object_key.clone(), f.thumb_key.clone());
+    let (cfg, bucket) = (state.cfg.clone(), state.bucket.clone());
+    let (key, th) = (f.object_key.clone(), thumb.clone());
     let res = web::block(move || {
         bucket.delete(&key)?;
-        if let Some(t) = thumb
-            && let Err(e) = bucket.delete(&t)
+        if let Some((t, store)) = th
+            && let Err(e) = thumbs::remove(&cfg, &bucket, &t, store)
         {
             log::warn!("could not delete thumbnail {t}: {e}");
         }
@@ -111,7 +130,7 @@ pub async fn delete(state: &State, f: &FileRec) -> AppResult<()> {
     state.db.file_delete(f.name.clone()).await?;
     state.db.pending_remove(op).await?;
     let mut urls = vec![state.cfg.file_url(&f.object_key)];
-    if let Some(t) = &f.thumb_key {
+    if let Some((t, ThumbStore::S3)) = &thumb {
         urls.push(state.cfg.file_url(t));
     }
     state.purge_later(urls);

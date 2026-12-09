@@ -4,10 +4,11 @@
 use actix_web::{HttpResponse, web};
 use serde::Deserialize;
 
+use crate::config::UploadMode;
 use crate::domain::quota::effective_limit;
 use crate::error::{AppError, AppResult};
 use crate::http::extract::{Auth, Via};
-use crate::services::{State, auth, oidc};
+use crate::services::{State, auth, direct, oidc};
 
 pub async fn me(a: Auth, s: web::Data<State>) -> AppResult<HttpResponse> {
     let used = s.db.user_used_bytes(a.user.id).await?;
@@ -22,6 +23,10 @@ pub async fn me(a: Auth, s: web::Data<State>) -> AppResult<HttpResponse> {
         "passwordLogin": !s.cfg.disable_password_login,
         "quota": { "limit": effective_limit(a.user.quota_bytes, s.cfg.default_quota), "used": used },
         "maxUpload": s.cfg.max_upload_bytes,
+        "uploadMode": s.cfg.upload_mode.as_str(),
+        // Unknown (check pending) counts as ready: the browser falls back if it fails.
+        "directReady": s.cfg.upload_mode == UploadMode::Direct
+            && direct::cors_status(&s).problem().is_none(),
         "shortUrl": s.cfg.short_url.full,
         "publicUrl": s.cfg.public_url,
     })))

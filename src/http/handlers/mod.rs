@@ -12,6 +12,7 @@ pub mod legacy;
 pub mod links;
 pub mod pages;
 pub mod short;
+pub mod thumbs;
 
 use actix_web::web;
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,17 @@ pub fn api_routes(c: &mut web::ServiceConfig) {
         .route("/files", web::post().to(files::upload))
         .route("/files", web::get().to(files::list))
         .route("/files/delete", web::post().to(files::bulk_delete))
+        // direct (browser → bucket) uploads; before the catch-all delete route
+        .route("/files/direct", web::post().to(files::direct_init))
+        .route(
+            "/files/direct/{id}/parts",
+            web::post().to(files::direct_parts),
+        )
+        .route(
+            "/files/direct/{id}/complete",
+            web::post().to(files::direct_complete),
+        )
+        .route("/files/direct/{id}", web::delete().to(files::direct_abort))
         .route("/files/{name:.*}", web::delete().to(files::delete))
         // chibisafe v6 compatibility
         .route("/upload", web::post().to(compat_v6::upload))

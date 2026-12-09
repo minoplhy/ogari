@@ -22,6 +22,16 @@ impl SqliteDb {
         Ok(c.last_insert_rowid())
     }
 
+    pub fn pending_set_extra(&self, id: i64, extra_key: Option<String>) -> DbResult<()> {
+        self.conn()
+            .execute(
+                "UPDATE pending_ops SET extra_key = ?2 WHERE id = ?1",
+                params![id, extra_key],
+            )
+            .db()
+            .map(drop)
+    }
+
     pub fn pending_remove(&self, id: i64) -> DbResult<()> {
         self.conn()
             .execute("DELETE FROM pending_ops WHERE id = ?1", [id])

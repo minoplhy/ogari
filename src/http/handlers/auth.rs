@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Login/logout (password and OIDC).
 
-use actix_web::cookie::{Cookie, SameSite, time::Duration as CookieDuration};
 use actix_web::{HttpRequest, HttpResponse, web};
+use cookie::{Cookie, SameSite, time::Duration as CookieDuration};
 use serde::Deserialize;
 
 use crate::error::{AppError, AppResult};
@@ -48,7 +48,7 @@ pub async fn login(
     let (token, csrf) = auth::create_session(&s, user.id).await?;
     log::info!("user {} logged in", user.username);
     Ok(HttpResponse::Ok()
-        .cookie(session_cookie(&s.cfg, &token))
+        .cookie_0_18(session_cookie(&s.cfg, &token))
         .json(serde_json::json!({
             "user": user,
             "csrf": csrf,
@@ -62,7 +62,7 @@ pub async fn logout(a: Auth, s: web::Data<State>) -> AppResult<HttpResponse> {
             .await?;
     }
     Ok(HttpResponse::Ok()
-        .cookie(expired_cookie(
+        .cookie_0_18(expired_cookie(
             &s.cfg,
             session_cookie_name(&s.cfg),
             cookie_path(&s.cfg),
@@ -83,13 +83,13 @@ pub async fn providers(s: web::Data<State>) -> HttpResponse {
 }
 
 fn oidc_cookie(s: &State, value: &str) -> Cookie<'static> {
-    Cookie::build(oidc_cookie_name(&s.cfg), value.to_string())
+    Cookie::build((oidc_cookie_name(&s.cfg), value.to_string()))
         .path(format!("{}auth/", cookie_path(&s.cfg)))
         .http_only(true)
         .secure(s.cfg.base_url.https)
         .same_site(SameSite::Lax)
         .max_age(CookieDuration::minutes(10))
-        .finish()
+        .build()
 }
 
 fn redirect(to: String) -> HttpResponse {
@@ -139,7 +139,7 @@ pub async fn oidc_link(
     begin_allowed(&req, &s)?;
     let (url, st) = oidc::begin(&s, &provider, Some(a.user.id)).await?;
     Ok(HttpResponse::Ok()
-        .cookie(oidc_cookie(&s, &st))
+        .cookie_0_18(oidc_cookie(&s, &st))
         .json(serde_json::json!({ "redirect": url })))
 }
 
@@ -181,7 +181,7 @@ pub async fn oidc_callback(
             .tap_cookie(clear);
     }
     let cookie_state = req
-        .cookie(oidc_cookie_name(&s.cfg))
+        .cookie_0_18(oidc_cookie_name(&s.cfg))
         .map(|c| c.value().to_string());
     let session_user = session.0.as_ref().map(|(u, _)| u);
     let res = oidc::finish(
@@ -225,7 +225,7 @@ trait TapCookie {
 
 impl TapCookie for HttpResponse {
     fn tap_cookie(mut self, c: Cookie<'static>) -> Self {
-        if let Err(e) = self.add_cookie(&c) {
+        if let Err(e) = self.add_cookie_0_18(&c) {
             log::error!("could not set cookie: {e}");
         }
         self

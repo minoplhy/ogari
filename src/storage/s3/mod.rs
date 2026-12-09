@@ -15,6 +15,7 @@ pub mod xml;
 use std::fmt;
 
 pub use client::{Bucket, HeadInfo, ListedObject, ObjectMeta, VersionSample};
+pub use multipart::effective_part_size;
 
 /// An S3 failure: HTTP status (0 for transport errors), S3 error code and message.
 #[derive(Debug, Clone)]

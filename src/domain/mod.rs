@@ -5,5 +5,6 @@ pub mod content_type;
 pub mod naming;
 pub mod quota;
 pub mod slug;
+pub mod thumb;
 pub mod url_policy;
 pub mod words;

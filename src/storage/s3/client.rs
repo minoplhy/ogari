@@ -21,7 +21,7 @@ pub struct ObjectMeta {
 }
 
 impl ObjectMeta {
-    fn headers(&self) -> Vec<(String, String)> {
+    pub(super) fn headers(&self) -> Vec<(String, String)> {
         let mut h = vec![("content-type".to_string(), self.content_type.clone())];
         if let Some(c) = &self.cache_control {
             h.push(("cache-control".into(), c.clone()));
@@ -183,6 +183,100 @@ impl Bucket {
             }
             Err(ureq::Error::Transport(t)) => Err(S3Error::new(0, "transport", t.to_string())),
         }
+    }
+
+    /// Origin (`scheme://host[:port]`) browsers talk to for presigned requests.
+    pub fn browser_origin(&self) -> String {
+        let (url, _, _) = self.target("");
+        url::Url::parse(&url)
+            .map(|u| u.origin().ascii_serialization())
+            .unwrap_or_default()
+    }
+
+    /// Build a presigned URL. `headers` are the headers the client must send unchanged
+    /// (`host` is added). Valid for `ttl_secs`.
+    pub(super) fn presign(
+        &self,
+        method: &str,
+        full_key: &str,
+        query: &[(String, String)],
+        mut headers: Vec<(String, String)>,
+        ttl_secs: u64,
+    ) -> String {
+        let (base, path, host) = self.target(full_key);
+        headers.push(("host".into(), host));
+        let (amz_date, _) = amz_dates(now());
+        let q = sigv4::presign_query(
+            &Credentials {
+                access_key: &self.cfg.access_key,
+                secret_key: &self.cfg.secret_key,
+                region: &self.cfg.region,
+                service: "s3",
+            },
+            &sigv4::Request {
+                method,
+                path: &path,
+                query,
+                headers: &headers,
+                payload_hash: UNSIGNED_PAYLOAD,
+                amz_date: &amz_date,
+            },
+            ttl_secs.clamp(1, 7 * 24 * 3600),
+        );
+        format!("{base}?{}", sigv4::canonical_query(&q))
+    }
+
+    /// Presigned single PUT. The browser must send exactly `meta`'s headers and a body of
+    /// exactly `len` bytes (`content-length` is signed).
+    pub fn presign_put(&self, rel: &str, meta: &ObjectMeta, len: u64, ttl_secs: u64) -> String {
+        let mut h = meta.headers();
+        h.push(("content-length".into(), len.to_string()));
+        self.presign("PUT", &self.full_key(rel), &[], h, ttl_secs)
+    }
+
+    /// Ask the bucket whether a browser at `origin` may PUT with `headers` (CORS
+    /// preflight). Returns a human-readable problem, or `None` when it looks fine.
+    pub fn cors_problem(&self, origin: &str, headers: &[&str]) -> Option<String> {
+        let (url, _, _) = self.target(&self.full_key("ogari-cors-check"));
+        let res = self
+            .agent
+            .request("OPTIONS", &url)
+            .set("origin", origin)
+            .set("access-control-request-method", "PUT")
+            .set("access-control-request-headers", &headers.join(","))
+            .call();
+        let r = match res {
+            Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => return Some(format!("CORS check failed: {e}")),
+        };
+        let allow_origin = r.header("access-control-allow-origin").unwrap_or("");
+        if allow_origin != "*" && !allow_origin.eq_ignore_ascii_case(origin) {
+            return Some(format!(
+                "the bucket does not allow browser uploads from {origin} (no CORS rule)"
+            ));
+        }
+        let methods = r
+            .header("access-control-allow-methods")
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        if !methods.split(',').any(|m| m.trim() == "PUT") {
+            return Some("the bucket's CORS rule does not allow PUT".into());
+        }
+        let allowed = r
+            .header("access-control-allow-headers")
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let all = allowed.split(',').map(str::trim).collect::<Vec<_>>();
+        if !all.contains(&"*") {
+            for h in headers {
+                if !all.contains(&h.to_ascii_lowercase().as_str()) {
+                    return Some(format!(
+                        "the bucket's CORS rule does not allow the {h} header"
+                    ));
+                }
+            }
+        }
+        None
     }
 
     /// Upload a local file with a single PUT (streamed).

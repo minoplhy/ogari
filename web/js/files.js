@@ -76,36 +76,153 @@
     } catch (e) { toast(e.message, 'error'); }
   }
 
-  function upload(file) {
+  // Direct mode: the browser sends bytes straight to the bucket with presigned URLs.
+  // If the bucket refuses (no CORS rule yet) or the server says no, fall back to
+  // uploading through the server, once per page load.
+  let direct = me.uploadMode === 'direct' && me.directReady;
+  let fallbackShown = false;
+  const FALLBACK = new Error('fallback');
+  const active = new Set();
+
+  function useServer() {
+    direct = false;
+    if (!fallbackShown) {
+      fallbackShown = true;
+      toast('Direct upload unavailable, uploading through the server');
+    }
+  }
+
+  function row(file) {
     const bar = el('progress', { max: 100, value: 0 });
     const status = el('span', { class: 'muted', text: 'uploading…' });
-    const li = el('li', {}, bar, el('span', { text: file.name }), status);
-    document.getElementById('progress').prepend(li);
+    document.getElementById('progress').prepend(el('li', {}, bar, el('span', { text: file.name }), status));
+    return {
+      progress: (frac) => { bar.value = Math.min(100, frac * 100); },
+      done: (data) => {
+        bar.value = 100;
+        status.className = 'muted';
+        status.replaceChildren(el('a', { href: data.url, target: '_blank', rel: 'noopener', text: data.url }),
+          ' ', el('button', { class: 'ghost small', type: 'button', onclick: () => copy(data.url), text: 'Copy' }));
+      },
+      fail: (msg) => { status.textContent = msg; status.className = 'badge bad'; },
+    };
+  }
+
+  // One XHR, so upload progress is visible. Resolves {status, etag, data}; status 0 means
+  // the request never got an answer (network or CORS refusal).
+  function send(method, url, headers, body, onProgress) {
     return new Promise((resolve) => {
-      const fd = new FormData();
-      fd.append('file', file, file.name || 'pasted');
       const xhr = new XMLHttpRequest();
-      xhr.open('POST', 'api/files');
-      xhr.setRequestHeader('X-CSRF-Token', OGARI.csrf);
-      xhr.setRequestHeader('Accept', 'application/json');
-      xhr.upload.addEventListener('progress', (e) => { if (e.lengthComputable) bar.value = (e.loaded / e.total) * 100; });
+      xhr.open(method, url);
+      Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+      if (onProgress) xhr.upload.addEventListener('progress', (e) => { if (e.lengthComputable) onProgress(e.loaded); });
       xhr.addEventListener('load', () => {
         let data = null;
-        try { data = JSON.parse(xhr.responseText); } catch (_) { /* ignore */ }
-        if (xhr.status === 200 && data) {
-          bar.value = 100;
-          status.replaceChildren(el('a', { href: data.url, target: '_blank', rel: 'noopener', text: data.url }),
-            ' ', el('button', { class: 'ghost small', type: 'button', onclick: () => copy(data.url), text: 'Copy' }));
-        } else {
-          status.textContent = (data && data.error && data.error.message) || ('failed (HTTP ' + xhr.status + ')');
-          status.className = 'badge bad';
-        }
-        resolve();
+        try { data = JSON.parse(xhr.responseText); } catch (_) { /* not JSON */ }
+        resolve({ status: xhr.status, etag: xhr.getResponseHeader('ETag'), data });
       });
-      xhr.addEventListener('error', () => { status.textContent = 'network error'; status.className = 'badge bad'; resolve(); });
-      xhr.send(fd);
+      xhr.addEventListener('error', () => resolve({ status: 0 }));
+      xhr.addEventListener('abort', () => resolve({ status: 0 }));
+      xhr.send(body);
     });
   }
+
+  async function viaServer(file, ui) {
+    const fd = new FormData();
+    fd.append('file', file, file.name || 'pasted');
+    const r = await send('POST', 'api/files', { 'X-CSRF-Token': OGARI.csrf, Accept: 'application/json' }, fd,
+      (n) => ui.progress(n / file.size));
+    if (r.status === 200 && r.data) return r.data;
+    throw new Error((r.data && r.data.error && r.data.error.message) || ('failed (HTTP ' + r.status + ')'));
+  }
+
+  async function viaBucket(file, ui) {
+    let init;
+    try {
+      init = await api('POST', 'api/files/direct', { name: file.name || 'pasted', size: file.size, type: file.type || null });
+    } catch (e) {
+      if (e.code === 'direct_disabled' || e.code === 'session_required') throw FALLBACK;
+      throw e;
+    }
+    active.add(init.id);
+    try {
+      if (!init.multipart) {
+        const r = await send('PUT', init.url, init.headers, file, (n) => ui.progress(n / file.size));
+        if (r.status === 0) throw FALLBACK;
+        if (r.status < 200 || r.status >= 300) throw new Error('storage refused the upload (HTTP ' + r.status + ')');
+        return await api('POST', 'api/files/direct/' + init.id + '/complete', {});
+      }
+      return await multipart(file, init, ui);
+    } catch (e) {
+      api('DELETE', 'api/files/direct/' + init.id).catch(() => { /* the server sweeps it later */ });
+      throw e;
+    } finally {
+      active.delete(init.id);
+    }
+  }
+
+  async function multipart(file, init, ui) {
+    const { partSize, parts } = init.multipart;
+    const urls = new Map(init.multipart.urls.map((u) => [u.n, u.url]));
+    const sent = new Map(); // part number -> bytes uploaded so far
+    const etags = [];
+    const report = () => ui.progress(Array.from(sent.values()).reduce((a, b) => a + b, 0) / file.size);
+    let next = 1;
+    let firstAnswered = false;
+
+    async function urlFor(n) {
+      if (!urls.has(n)) {
+        const want = [];
+        for (let i = n; i <= parts && want.length < 50; i++) if (!urls.has(i)) want.push(i);
+        const r = await api('POST', 'api/files/direct/' + init.id + '/parts', { parts: want });
+        r.urls.forEach((u) => urls.set(u.n, u.url));
+      }
+      return urls.get(n);
+    }
+
+    async function worker() {
+      while (next <= parts) {
+        const n = next++;
+        const blob = file.slice((n - 1) * partSize, Math.min(n * partSize, file.size));
+        let r = { status: 0 };
+        for (let attempt = 0; attempt < 3; attempt++) {
+          r = await send('PUT', await urlFor(n), {}, blob, (b) => { sent.set(n, b); report(); });
+          if (r.status >= 200 && r.status < 300) break;
+          if (r.status === 0 && !firstAnswered) throw FALLBACK; // CORS/network before anything worked
+        }
+        if (r.status < 200 || r.status >= 300) throw new Error('part ' + n + ' failed (HTTP ' + r.status + ')');
+        if (!r.etag) throw new Error('the storage did not expose ETag (check the bucket CORS rule)');
+        firstAnswered = true;
+        sent.set(n, blob.size); report();
+        etags.push({ n, etag: r.etag });
+      }
+    }
+    await Promise.all([worker(), worker(), worker()]);
+    return api('POST', 'api/files/direct/' + init.id + '/complete', { parts: etags });
+  }
+
+  async function upload(file) {
+    const ui = row(file);
+    try {
+      if (direct) {
+        try { ui.done(await viaBucket(file, ui)); return; } catch (e) {
+          if (e !== FALLBACK) throw e;
+          useServer();
+        }
+      }
+      ui.done(await viaServer(file, ui));
+    } catch (e) {
+      ui.fail(e.message || 'upload failed');
+    }
+  }
+
+  // Leaving mid-upload: tell the server so it can clean up at once (best effort).
+  window.addEventListener('pagehide', () => {
+    active.forEach((id) => {
+      fetch('api/files/direct/' + id, { method: 'DELETE', keepalive: true, credentials: 'same-origin',
+        headers: { 'X-CSRF-Token': OGARI.csrf } }).catch(() => {});
+    });
+  });
 
   async function uploadAll(files) {
     const list = Array.from(files);

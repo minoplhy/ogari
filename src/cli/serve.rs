@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::{load_config, lock_data_dir, open_db};
-use crate::services::{State, auth, reconcile, thumbs, uploads};
+use crate::services::{State, auth, direct, reconcile, thumbs, uploads};
 
 pub async fn run() -> Result<(), String> {
     let cfg = load_config()?;
@@ -54,6 +54,19 @@ pub async fn start(cfg: crate::config::Config, db: crate::db::Db) -> Result<Stat
     uploads::recover_pending(&state)
         .await
         .map_err(|e| e.to_string())?;
+    direct::spawn_sweeper(state.clone());
+    if state.cfg.upload_mode == crate::config::UploadMode::Direct {
+        let st = state.clone();
+        actix_web::rt::spawn(async move {
+            if let Some(problem) = direct::check_cors(&st).await {
+                log::warn!(
+                    "direct uploads: {problem}. Dashboard uploads will fall back to the server \
+                     until the bucket's CORS rule is fixed (see docs/deploy.md), or set \
+                     OGARI_UPLOAD_MODE=proxy."
+                );
+            }
+        });
+    }
 
     let st = state.clone();
     actix_web::rt::spawn(async move { st.oidc.warm().await });
@@ -77,8 +90,13 @@ pub async fn start(cfg: crate::config::Config, db: crate::db::Db) -> Result<Stat
             iv.tick().await; // first tick is immediate; wait one period
             loop {
                 iv.tick().await;
-                match reconcile::run(&st.db, st.bucket.clone(), &reconcile::Options::default())
-                    .await
+                match reconcile::run(
+                    &st.db,
+                    st.bucket.clone(),
+                    &st.cfg.thumb_dir(),
+                    &reconcile::Options::default(),
+                )
+                .await
                 {
                     Ok(r) if r.is_clean() => {
                         log::info!("storage check: clean ({} objects)", r.bucket_objects);

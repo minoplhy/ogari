@@ -61,15 +61,32 @@ fn auth_csrf_and_uploads() {
         Some("public, max-age=31536000, immutable")
     );
 
-    // Thumbnail is generated in the background.
+    // Thumbnail is generated in the background, stored locally by default and served
+    // by the panel (not the bucket).
     let thumb = format!("thumbs/{name}.jpg");
+    let local = app.data_dir.join(&thumb);
+    assert!(eventually(|| local.exists()), "thumbnail not created");
     assert!(
-        eventually(|| app.s3.get(&thumb).is_some()),
-        "thumbnail not created"
+        app.s3.get(&thumb).is_none(),
+        "local storage keeps the bucket clean"
     );
     assert!(eventually(|| {
-        c.get("api/files").json()["items"][0]["thumbnailUrl"].is_string()
+        c.get("api/files").json()["items"][0]["thumbnailUrl"]
+            == format!("{}/{thumb}", app.panel).as_str()
     }));
+    let t = c.get(&thumb);
+    assert_eq!(t.status, 200);
+    assert_eq!(t.header("content-type").unwrap(), "image/jpeg");
+    assert_eq!(&t.body[..2], &[0xFF, 0xD8]);
+    assert!(t.header("cache-control").unwrap().contains("immutable"));
+    // Only recorded thumbnails are served, and odd names never reach the filesystem.
+    for bad in [
+        "thumbs/nope.png.jpg",
+        "thumbs/..%2Fogari.db",
+        "thumbs/.tmp-x.jpg",
+    ] {
+        assert_eq!(c.get(bad).status, 404, "{bad}");
+    }
 
     // Dangerous types are neutralized.
     let r = c
@@ -136,7 +153,9 @@ fn auth_csrf_and_uploads() {
         .json();
     assert_eq!(r["deleted"][0], name.as_str());
     assert_eq!(r["failed"][0]["error"], "not_found");
-    assert!(app.s3.get(&name).is_none() && app.s3.get(&thumb).is_none());
+    assert!(app.s3.get(&name).is_none());
+    assert!(!local.exists(), "local thumbnail removed with the file");
+    assert_eq!(c.get(&thumb).status, 404);
 }
 
 #[test]

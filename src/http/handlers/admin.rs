@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::error::{AppError, AppResult};
 use crate::http::extract::AdminAuth;
-use crate::services::{State, auth, oidc, reconcile};
+use crate::services::{State, auth, direct, oidc, reconcile};
 
 pub async fn users(_a: AdminAuth, s: web::Data<State>) -> AppResult<HttpResponse> {
     Ok(HttpResponse::Ok().json(serde_json::json!({
@@ -141,10 +141,37 @@ pub async fn storage(_a: AdminAuth, s: web::Data<State>) -> AppResult<HttpRespon
         s.db.meta_get(reconcile::REPORT_KEY.into())
             .await?
             .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok());
-    Ok(HttpResponse::Ok().json(serde_json::json!({ "report": report })))
+    Ok(HttpResponse::Ok().json(serde_json::json!({
+        "report": report,
+        "uploads": uploads_status(&s),
+    })))
+}
+
+/// Upload mode and the last CORS self-check, for the Storage page.
+fn uploads_status(s: &State) -> serde_json::Value {
+    let cors = direct::cors_status(s);
+    serde_json::json!({
+        "mode": s.cfg.upload_mode.as_str(),
+        "corsChecked": cors != direct::CorsStatus::Unchecked,
+        "corsProblem": cors.problem(),
+        "inProgress": s.direct.len(),
+        "thumbStorage": s.cfg.thumb_storage.as_str(),
+    })
 }
 
 pub async fn storage_check(_a: AdminAuth, s: web::Data<State>) -> AppResult<HttpResponse> {
-    let rep = reconcile::run(&s.db, s.bucket.clone(), &reconcile::Options::default()).await?;
-    Ok(HttpResponse::Ok().json(serde_json::json!({ "report": rep })))
+    let rep = reconcile::run(
+        &s.db,
+        s.bucket.clone(),
+        &s.cfg.thumb_dir(),
+        &reconcile::Options::default(),
+    )
+    .await?;
+    if s.cfg.upload_mode == crate::config::UploadMode::Direct {
+        direct::check_cors(&s).await;
+    }
+    Ok(HttpResponse::Ok().json(serde_json::json!({
+        "report": rep,
+        "uploads": uploads_status(&s),
+    })))
 }

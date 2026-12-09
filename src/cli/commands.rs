@@ -119,6 +119,7 @@ async fn post_import_check(state: &State) -> Result<(), String> {
     let rep = reconcile::run(
         &state.db,
         state.bucket.clone(),
+        &state.cfg.thumb_dir(),
         &reconcile::Options::default(),
     )
     .await
@@ -246,9 +247,14 @@ pub async fn reconcile(args: &[String]) -> Result<(), String> {
         fix_thumbs: a.has("fix-thumbs"),
         dry_run: a.has("dry-run"),
     };
-    let rep = reconcile::run(&state.db, state.bucket.clone(), &opts)
-        .await
-        .map_err(s)?;
+    let rep = reconcile::run(
+        &state.db,
+        state.bucket.clone(),
+        &state.cfg.thumb_dir(),
+        &opts,
+    )
+    .await
+    .map_err(s)?;
     print!("{}", reconcile::summary(&rep));
     if let Some(path) = a.value("json") {
         std::fs::write(path, serde_json::to_string_pretty(&rep).map_err(s)?)
@@ -262,9 +268,37 @@ pub async fn reconcile(args: &[String]) -> Result<(), String> {
 }
 
 pub async fn thumbs(args: &[String]) -> Result<(), String> {
-    let a = Args::parse(args, &["user"], &["dry-run"])?;
-    if a.positional.first().map(String::as_str) != Some("backfill") {
-        return Err("usage: ogari thumbs backfill [--user USER] [--dry-run]".into());
+    const USAGE: &str = "usage: ogari thumbs backfill [--user USER] [--dry-run]\n       \
+                         ogari thumbs relocate --to local|s3 [--dry-run]";
+    let a = Args::parse(args, &["user", "to"], &["dry-run"])?;
+    match a.positional.first().map(String::as_str) {
+        Some("backfill") => {}
+        Some("relocate") => {
+            let to = a
+                .value("to")
+                .and_then(thumbs::ThumbStore::parse)
+                .ok_or(USAGE)?;
+            let state = offline_state().await?;
+            let rep = thumbs::relocate(&state, to, a.has("dry-run"))
+                .await
+                .map_err(s)?;
+            println!(
+                "thumbnails: {} moved to {}, {} already there, {} failed",
+                rep.moved,
+                to.as_str(),
+                rep.already,
+                rep.failed
+            );
+            if to != state.cfg.thumb_storage {
+                println!(
+                    "note: OGARI_THUMB_STORAGE is {}; set it to {} so new thumbnails go there too",
+                    state.cfg.thumb_storage.as_str(),
+                    to.as_str()
+                );
+            }
+            return Ok(());
+        }
+        _ => return Err(USAGE.into()),
     }
     let state = offline_state().await?;
     let user_id = match a.value("user") {

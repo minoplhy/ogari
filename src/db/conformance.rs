@@ -34,8 +34,8 @@ fn new_file(name: &str, user_id: i64, size: i64, original: &str) -> NewFile {
 }
 
 pub async fn suite(db: Db) {
-    assert_eq!(db.migrate().await.unwrap(), 1);
-    assert_eq!(db.migrate().await.unwrap(), 1, "migrate is idempotent");
+    assert_eq!(db.migrate().await.unwrap(), 2);
+    assert_eq!(db.migrate().await.unwrap(), 2, "migrate is idempotent");
 
     // users: case-insensitive uniqueness, lookups
     let alice = db.user_create(new_user("Alice", true)).await.unwrap();
@@ -120,11 +120,48 @@ pub async fn suite(db: Db) {
         "zz.txt"
     );
     assert!(
-        db.file_set_thumb("zz.txt".into(), Some("thumbs/zz.txt.jpg".into()))
-            .await
-            .unwrap()
+        db.file_set_thumb(
+            "zz.txt".into(),
+            Some(("thumbs/zz.txt.jpg".into(), ThumbStore::Local))
+        )
+        .await
+        .unwrap()
     );
     assert_eq!(db.files_needing_thumbs(None).await.unwrap().len(), 2);
+    let zz = db.file_by_name("zz.txt".into()).await.unwrap().unwrap();
+    assert_eq!(zz.thumb_store, Some(ThumbStore::Local));
+    let row = db
+        .file_objects()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.name == "zz.txt")
+        .unwrap();
+    assert_eq!(row.thumb_store, Some(ThumbStore::Local));
+    db.file_set_thumb(
+        "zz.txt".into(),
+        Some(("thumbs/zz.txt.jpg".into(), ThumbStore::S3)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        db.file_by_name("zz.txt".into())
+            .await
+            .unwrap()
+            .unwrap()
+            .thumb_store,
+        Some(ThumbStore::S3)
+    );
+    db.file_set_thumb("zz.txt".into(), None).await.unwrap();
+    assert_eq!(
+        db.file_by_name("zz.txt".into())
+            .await
+            .unwrap()
+            .unwrap()
+            .thumb_store,
+        None
+    );
+    assert_eq!(db.files_needing_thumbs(None).await.unwrap().len(), 3);
     assert!(
         db.file_set_status("zz.txt".into(), "missing".into(), 5)
             .await

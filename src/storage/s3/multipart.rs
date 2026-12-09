@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Multipart upload without `ListParts`: part `ETags` are collected as parts complete.
+//! Multipart upload without `ListParts`: part `ETags` are collected as parts complete
+//! (by OGARI itself, or by the browser for direct uploads, which sends them back).
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -15,6 +16,46 @@ pub fn effective_part_size(len: u64, requested: u64) -> u64 {
 }
 
 impl Bucket {
+    /// Start a multipart upload that a browser will fill; returns the upload id.
+    pub fn create_multipart(&self, rel: &str, meta: &ObjectMeta) -> Result<String, S3Error> {
+        self.mpu_create(&self.full_key(rel), meta)
+    }
+
+    /// Presigned `UploadPart` URL for part `number` of exactly `len` bytes.
+    pub fn presign_part(
+        &self,
+        rel: &str,
+        upload_id: &str,
+        number: u32,
+        len: u64,
+        ttl_secs: u64,
+    ) -> String {
+        let q = [
+            ("partNumber".to_string(), number.to_string()),
+            ("uploadId".to_string(), upload_id.to_string()),
+        ];
+        let h = vec![("content-length".to_string(), len.to_string())];
+        self.presign("PUT", &self.full_key(rel), &q, h, ttl_secs)
+    }
+
+    /// Complete a multipart upload with the part `ETags` the uploader collected.
+    pub fn complete_multipart(
+        &self,
+        rel: &str,
+        upload_id: &str,
+        etags: &[(u32, String)],
+    ) -> Result<(), S3Error> {
+        self.mpu_complete(&self.full_key(rel), upload_id, etags)
+    }
+
+    /// Abort a multipart upload; aborting an unknown upload succeeds.
+    pub fn abort_multipart(&self, rel: &str, upload_id: &str) -> Result<(), S3Error> {
+        match self.mpu_abort(&self.full_key(rel), upload_id) {
+            Err(e) if e.status == 404 => Ok(()),
+            r => r,
+        }
+    }
+
     /// Upload a local file in parts; any failure aborts the upload so no hidden
     /// half-uploaded parts are left billing in the bucket.
     pub fn put_file_multipart(
@@ -97,8 +138,17 @@ impl Bucket {
                 break;
             }
         }
+        self.mpu_complete(full, upload_id, &etags)
+    }
+
+    fn mpu_complete(
+        &self,
+        full: &str,
+        upload_id: &str,
+        etags: &[(u32, String)],
+    ) -> Result<(), S3Error> {
         let mut body = String::from("<CompleteMultipartUpload>");
-        for (n, e) in &etags {
+        for (n, e) in etags {
             body.push_str(&format!(
                 "<Part><PartNumber>{n}</PartNumber><ETag>{}</ETag></Part>",
                 xml::escape(e)

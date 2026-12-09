@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+pub use crate::domain::thumb::ThumbStore;
 use crate::util::parse_size;
 
 /// A parsed public URL such as `https://xx.com/ogaripanel`.
@@ -71,6 +72,24 @@ pub enum RedirectMethod {
     Temporary,
 }
 
+/// How the dashboard uploads files. API clients (`ShareX`, v6 compat) always use `Proxy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UploadMode {
+    /// The browser uploads straight to the bucket with short-lived presigned URLs.
+    Direct,
+    /// The browser uploads to OGARI, which streams the file on to the bucket.
+    Proxy,
+}
+
+impl UploadMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Proxy => "proxy",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlugStyle {
     Readable,
@@ -89,6 +108,32 @@ pub struct S3Config {
     pub path_style: bool,
     /// Key prefix: `""` (bucket root, same layout as chibisafe v6) or `dir/`.
     pub prefix: String,
+}
+
+/// How to purge the CDN in front of `OGARI_PUBLIC_URL` when files are deleted.
+/// OGARI works with any CDN (or none); these are only the purge hooks it can call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CdnPurge {
+    /// `POST <url>` with `{"urls":[…]}` and an optional bearer token: wire up any CDN.
+    Webhook { url: String, token: Option<String> },
+    /// Cloudflare zone purge by URL.
+    Cloudflare {
+        zone: String,
+        token: String,
+        api_base: String,
+    },
+    /// Bunny.net purge by URL.
+    Bunny { token: String, api_base: String },
+}
+
+impl CdnPurge {
+    pub fn provider(&self) -> &'static str {
+        match self {
+            Self::Webhook { .. } => "webhook",
+            Self::Cloudflare { .. } => "cloudflare",
+            Self::Bunny { .. } => "bunny",
+        }
+    }
 }
 
 /// One `OpenID` Connect provider.
@@ -129,8 +174,12 @@ pub struct Config {
     pub short_home: Option<String>,
     pub slug_style: SlugStyle,
     pub slug_length: usize,
-    pub cloudflare: Option<(String, String)>,
+    pub cdn_purge: Option<CdnPurge>,
     pub thumbnails: bool,
+    pub thumb_storage: ThumbStore,
+    pub upload_mode: UploadMode,
+    /// Lifetime of presigned upload URLs, in seconds.
+    pub direct_url_ttl: u64,
     pub ffmpeg_path: Option<PathBuf>,
     pub thumb_max_alloc: u64,
     pub disable_password_login: bool,
@@ -253,16 +302,23 @@ impl Config {
                 parse_size(&v).ok_or_else(|| format!("OGARI_DEFAULT_QUOTA: bad size {v}"))?
             }
         };
-        let cloudflare = match (
-            env.opt("CLOUDFLARE_ZONE_ID"),
-            env.opt("CLOUDFLARE_API_TOKEN"),
-        ) {
-            (Some(z), Some(t)) => Some((z, t)),
-            (None, None) => None,
-            _ => {
-                return Err(
-                    "set both OGARI_CLOUDFLARE_ZONE_ID and OGARI_CLOUDFLARE_API_TOKEN".into(),
-                );
+        let cdn_purge = Self::cdn_purge_from(&env)?;
+        let thumb_storage = match env.opt("THUMB_STORAGE") {
+            None => ThumbStore::Local,
+            Some(v) => ThumbStore::parse(&v)
+                .ok_or_else(|| format!("OGARI_THUMB_STORAGE: expected local or s3, got {v}"))?,
+        };
+        let upload_mode = match env
+            .opt("UPLOAD_MODE")
+            .map(|v| v.to_ascii_lowercase())
+            .as_deref()
+        {
+            None | Some("direct") => UploadMode::Direct,
+            Some("proxy") => UploadMode::Proxy,
+            Some(v) => {
+                return Err(format!(
+                    "OGARI_UPLOAD_MODE: expected direct or proxy, got {v}"
+                ));
             }
         };
 
@@ -297,8 +353,11 @@ impl Config {
             short_home: env.opt("SHORT_HOME"),
             slug_style,
             slug_length,
-            cloudflare,
+            cdn_purge,
             thumbnails: env.bool("THUMBNAILS", true)?,
+            thumb_storage,
+            upload_mode,
+            direct_url_ttl: env.num("DIRECT_URL_TTL_MIN", 60)?.clamp(5, 24 * 60) * 60,
             ffmpeg_path: env.opt("FFMPEG_PATH").map(PathBuf::from),
             thumb_max_alloc: env.num("THUMB_MAX_ALLOC_MB", 256)?.max(16) * mb,
             disable_password_login: env.bool("DISABLE_PASSWORD_LOGIN", false)?,
@@ -338,6 +397,54 @@ impl Config {
             path_style: env.bool("S3_PATH_STYLE", true)?,
             prefix,
         }))
+    }
+
+    fn cdn_purge_from(env: &Env<'_>) -> Result<Option<CdnPurge>, String> {
+        let kind = env
+            .opt("CDN_PURGE")
+            .map_or_else(|| "none".into(), |v| v.to_ascii_lowercase());
+        let token = env.opt("CDN_PURGE_TOKEN");
+        let need_token = || {
+            token
+                .clone()
+                .ok_or_else(|| format!("OGARI_CDN_PURGE={kind} needs OGARI_CDN_PURGE_TOKEN"))
+        };
+        let api = |default: &str| {
+            env.opt("CDN_PURGE_API_BASE")
+                .unwrap_or_else(|| default.to_string())
+                .trim_end_matches('/')
+                .to_string()
+        };
+        Ok(match kind.as_str() {
+            "none" | "off" => None,
+            "webhook" => {
+                let url = env
+                    .opt("CDN_PURGE_URL")
+                    .ok_or("OGARI_CDN_PURGE=webhook needs OGARI_CDN_PURGE_URL")?;
+                let u = url::Url::parse(&url).map_err(|e| format!("OGARI_CDN_PURGE_URL: {e}"))?;
+                let local = matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+                if u.scheme() != "https" && !(u.scheme() == "http" && local) {
+                    return Err("OGARI_CDN_PURGE_URL: must use https".into());
+                }
+                Some(CdnPurge::Webhook { url, token })
+            }
+            "cloudflare" => Some(CdnPurge::Cloudflare {
+                zone: env
+                    .opt("CDN_PURGE_ZONE")
+                    .ok_or("OGARI_CDN_PURGE=cloudflare needs OGARI_CDN_PURGE_ZONE")?,
+                token: need_token()?,
+                api_base: api("https://api.cloudflare.com/client/v4"),
+            }),
+            "bunny" => Some(CdnPurge::Bunny {
+                token: need_token()?,
+                api_base: api("https://api.bunny.net"),
+            }),
+            other => {
+                return Err(format!(
+                    "OGARI_CDN_PURGE: expected none, webhook, cloudflare or bunny, got {other}"
+                ));
+            }
+        })
     }
 
     fn oidc_from(env: &Env<'_>) -> Result<Vec<OidcProviderConfig>, String> {
@@ -386,6 +493,11 @@ impl Config {
         format!("{}/{object_key}", self.public_url)
     }
 
+    /// Directory for locally stored thumbnails.
+    pub fn thumb_dir(&self) -> PathBuf {
+        self.data_dir.join("thumbs")
+    }
+
     /// Temporary directory for upload spooling.
     pub fn tmp_dir(&self) -> PathBuf {
         self.data_dir.join("tmp")
@@ -416,6 +528,19 @@ mod tests {
         assert_eq!(c.short_url.join("abc"), "https://yyy.example/cd/abc");
         assert_eq!(c.short_listen.as_deref(), Some("0.0.0.0:4568"));
         assert!(c.s3.is_none());
+        assert_eq!(c.thumb_storage, ThumbStore::Local);
+        assert_eq!(c.upload_mode, UploadMode::Direct);
+        assert_eq!(c.direct_url_ttl, 3600);
+        let mut m = base();
+        m.insert("OGARI_THUMB_STORAGE".into(), "s3".into());
+        m.insert("OGARI_UPLOAD_MODE".into(), "proxy".into());
+        let c = Config::from_map(&m).unwrap();
+        assert_eq!(
+            (c.thumb_storage, c.upload_mode),
+            (ThumbStore::S3, UploadMode::Proxy)
+        );
+        m.insert("OGARI_UPLOAD_MODE".into(), "ftp".into());
+        assert!(Config::from_map(&m).is_err());
     }
 
     #[test]
@@ -439,6 +564,43 @@ mod tests {
         let mut m = base();
         m.insert("OGARI_PUBLIC_URL".into(), "https://cbs.example".into());
         assert!(Config::from_map(&m).is_err());
+    }
+
+    #[test]
+    fn cdn_purge_providers() {
+        let with = |pairs: &[(&str, &str)]| {
+            let mut m = base();
+            for (k, v) in pairs {
+                m.insert((*k).into(), (*v).into());
+            }
+            Config::from_map(&m)
+        };
+        assert_eq!(with(&[]).unwrap().cdn_purge, None);
+        let e = with(&[("OGARI_CDN_PURGE", "webhook")]).unwrap_err();
+        assert!(e.contains("OGARI_CDN_PURGE_URL"), "{e}");
+        assert!(
+            with(&[
+                ("OGARI_CDN_PURGE", "webhook"),
+                ("OGARI_CDN_PURGE_URL", "http://cdn.example/p")
+            ])
+            .is_err(),
+            "plain http only for localhost"
+        );
+        let c = with(&[
+            ("OGARI_CDN_PURGE", "webhook"),
+            ("OGARI_CDN_PURGE_URL", "http://127.0.0.1:9/p"),
+        ])
+        .unwrap();
+        assert_eq!(c.cdn_purge.unwrap().provider(), "webhook");
+        let e = with(&[
+            ("OGARI_CDN_PURGE", "cloudflare"),
+            ("OGARI_CDN_PURGE_TOKEN", "t"),
+        ])
+        .unwrap_err();
+        assert!(e.contains("OGARI_CDN_PURGE_ZONE"), "{e}");
+        let e = with(&[("OGARI_CDN_PURGE", "bunny")]).unwrap_err();
+        assert!(e.contains("OGARI_CDN_PURGE_TOKEN"), "{e}");
+        assert!(with(&[("OGARI_CDN_PURGE", "akamai")]).is_err());
     }
 
     #[test]

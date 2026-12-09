@@ -51,7 +51,7 @@ async fn info(
             "original": f.original,
             "size": f.size,
             "type": f.content_type,
-            "thumbnailUrl": f.thumb_key.as_deref().map(|k| s.cfg.file_url(k)),
+            "thumbnailUrl": crate::services::files::thumb_url(&s, &f),
         })))
 }
 

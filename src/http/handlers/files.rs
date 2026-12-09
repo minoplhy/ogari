@@ -13,10 +13,10 @@ use super::{ListQuery, PageOut};
 use crate::db::User;
 use crate::domain::quota::effective_limit;
 use crate::error::{AppError, AppResult};
-use crate::http::extract::Auth;
+use crate::http::extract::{Auth, Via};
 use crate::services::quota::Reservation;
 use crate::services::uploads::{self, Spooled, TempFile};
-use crate::services::{State, files};
+use crate::services::{State, direct, files};
 use crate::util::{hex, random_alnum};
 
 fn quota_error() -> AppError {
@@ -161,6 +161,99 @@ pub async fn delete(
     name: web::Path<String>,
 ) -> AppResult<HttpResponse> {
     files::delete_by_name(&s, &a.user, &name).await?;
+    Ok(HttpResponse::Ok().json(serde_json::json!({ "ok": true })))
+}
+
+/// Direct uploads are a dashboard feature: they need a browser session (and so CSRF),
+/// not an API key.
+fn browser_only(a: &Auth) -> AppResult<()> {
+    match a.via {
+        Via::Session { .. } => Ok(()),
+        Via::ApiKey => Err(AppError::forbidden(
+            "session_required",
+            "direct uploads are only available to the dashboard; API clients upload to api/files",
+        )),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct DirectInit {
+    name: String,
+    size: u64,
+    #[serde(rename = "type")]
+    content_type: Option<String>,
+}
+
+pub async fn direct_init(
+    a: Auth,
+    s: web::Data<State>,
+    body: web::Json<DirectInit>,
+) -> AppResult<HttpResponse> {
+    browser_only(&a)?;
+    let out = direct::init(
+        &s,
+        &a.user,
+        &body.name,
+        body.size,
+        body.content_type.as_deref(),
+    )
+    .await?;
+    Ok(HttpResponse::Ok()
+        .insert_header(("Cache-Control", "no-store"))
+        .json(out))
+}
+
+#[derive(Deserialize)]
+pub struct DirectParts {
+    parts: Vec<u32>,
+}
+
+pub async fn direct_parts(
+    a: Auth,
+    s: web::Data<State>,
+    id: web::Path<String>,
+    body: web::Json<DirectParts>,
+) -> AppResult<HttpResponse> {
+    browser_only(&a)?;
+    let urls = direct::parts(&s, &a.user, &id, &body.parts)?;
+    Ok(HttpResponse::Ok()
+        .insert_header(("Cache-Control", "no-store"))
+        .json(serde_json::json!({ "urls": urls })))
+}
+
+#[derive(Deserialize)]
+pub struct DirectPart {
+    n: u32,
+    etag: String,
+}
+
+#[derive(Deserialize)]
+pub struct DirectComplete {
+    parts: Option<Vec<DirectPart>>,
+}
+
+pub async fn direct_complete(
+    a: Auth,
+    s: web::Data<State>,
+    id: web::Path<String>,
+    body: web::Json<DirectComplete>,
+) -> AppResult<HttpResponse> {
+    browser_only(&a)?;
+    let etags = body
+        .into_inner()
+        .parts
+        .map(|ps| ps.into_iter().map(|p| (p.n, p.etag)).collect());
+    let stored = direct::complete(&s, &a.user, &id, etags).await?;
+    Ok(HttpResponse::Ok().json(stored))
+}
+
+pub async fn direct_abort(
+    a: Auth,
+    s: web::Data<State>,
+    id: web::Path<String>,
+) -> AppResult<HttpResponse> {
+    browser_only(&a)?;
+    direct::abort(&s, &a.user, &id).await?;
     Ok(HttpResponse::Ok().json(serde_json::json!({ "ok": true })))
 }
 

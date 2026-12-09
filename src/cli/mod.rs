@@ -30,6 +30,7 @@ commands:
             [--delete-orphans --yes-delete] [--include-legacy] [--fix-thumbs]
             [--dry-run] [--online]
   thumbs backfill [--user USER] [--dry-run]
+  thumbs relocate --to local|s3 [--dry-run]
   healthcheck                        exit 0 if the local panel answers /api/health
   version
 

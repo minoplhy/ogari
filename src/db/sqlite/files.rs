@@ -5,15 +5,27 @@ use rusqlite::{OptionalExtension, Row, params};
 
 use super::{Ctx, SqliteDb};
 use crate::db::model::{
-    DbResult, FileQuery, FileRec, NewFile, ObjectRow, Page, like_pattern, page_bounds,
+    DbResult, FileQuery, FileRec, NewFile, ObjectRow, Page, ThumbStore, like_pattern, page_bounds,
 };
 
 const FILE_COLS: &str = "f.id, f.name, f.object_key, f.user_id, u.username, f.original, \
      f.content_type, f.size, f.sha256, f.thumb_key, f.quarantined, f.source, f.status, \
-     f.created_at, f.last_verified_at";
+     f.created_at, f.last_verified_at, f.thumb_location";
+
+/// Rows written before `thumb_location` existed always had S3 thumbnails.
+fn store_of(key: Option<&String>, loc: Option<String>) -> Option<ThumbStore> {
+    key.map(|_| {
+        loc.as_deref()
+            .and_then(ThumbStore::parse)
+            .unwrap_or(ThumbStore::S3)
+    })
+}
 
 fn file_at(r: &Row<'_>) -> rusqlite::Result<FileRec> {
+    let thumb_key: Option<String> = r.get(9)?;
     Ok(FileRec {
+        thumb_store: store_of(thumb_key.as_ref(), r.get(15)?),
+        thumb_key,
         id: r.get(0)?,
         name: r.get(1)?,
         object_key: r.get(2)?,
@@ -23,7 +35,6 @@ fn file_at(r: &Row<'_>) -> rusqlite::Result<FileRec> {
         content_type: r.get(6)?,
         size: r.get(7)?,
         sha256: r.get(8)?,
-        thumb_key: r.get(9)?,
         quarantined: r.get::<_, i64>(10)? != 0,
         source: r.get(11)?,
         status: r.get(12)?,
@@ -37,8 +48,10 @@ impl SqliteDb {
         let c = self.conn();
         c.execute(
             "INSERT INTO files (name, object_key, user_id, original, content_type, size, sha256,
-                                delete_token_hash, thumb_key, quarantined, source, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                                delete_token_hash, thumb_key, quarantined, source, created_at,
+                                thumb_location)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                     CASE WHEN ?9 IS NULL THEN NULL ELSE 's3' END)",
             params![
                 f.name,
                 f.object_key,
@@ -124,11 +137,16 @@ impl SqliteDb {
             .map(|n| n > 0)
     }
 
-    pub fn file_set_thumb(&self, name: String, thumb_key: Option<String>) -> DbResult<bool> {
+    pub fn file_set_thumb(
+        &self,
+        name: String,
+        thumb: Option<(String, ThumbStore)>,
+    ) -> DbResult<bool> {
+        let (key, loc) = thumb.map_or((None, None), |(k, s)| (Some(k), Some(s.as_str())));
         self.conn()
             .execute(
-                "UPDATE files SET thumb_key = ?2 WHERE name = ?1",
-                params![name, thumb_key],
+                "UPDATE files SET thumb_key = ?2, thumb_location = ?3 WHERE name = ?1",
+                params![name, key, loc],
             )
             .db()
             .map(|n| n > 0)
@@ -157,14 +175,19 @@ impl SqliteDb {
     pub fn file_objects(&self) -> DbResult<Vec<ObjectRow>> {
         let c = self.conn();
         let mut st = c
-            .prepare("SELECT name, object_key, size, thumb_key, quarantined, status FROM files")
+            .prepare(
+                "SELECT name, object_key, size, thumb_key, quarantined, status, thumb_location \
+                 FROM files",
+            )
             .db()?;
         st.query_map([], |r| {
+            let thumb_key: Option<String> = r.get(3)?;
             Ok(ObjectRow {
+                thumb_store: store_of(thumb_key.as_ref(), r.get(6)?),
+                thumb_key,
                 name: r.get(0)?,
                 object_key: r.get(1)?,
                 size: r.get(2)?,
-                thumb_key: r.get(3)?,
                 quarantined: r.get::<_, i64>(4)? != 0,
                 status: r.get(5)?,
             })

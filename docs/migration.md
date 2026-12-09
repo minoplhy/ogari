@@ -41,8 +41,21 @@ v6's own short links.
 the end of the import. At first login they must choose a new one. Until then their API keys
 keep working, so ShareX does not break in the meantime.
 
-Afterwards, run `ogari thumbs backfill` to create thumbnails for imported images (and videos,
-with `OGARI_FFMPEG_PATH`).
+### Thumbnails
+
+Only the **originals** are imported. Each one is HEAD-checked in the bucket and nothing is
+re-uploaded. v6 thumbnails are not carried over. Generate fresh ones from the originals:
+
+```sh
+ogari thumbs backfill            # add --dry-run first to see the count
+```
+
+They go wherever `OGARI_THUMB_STORAGE` points: `local` (default, `DATA_DIR/thumbs`) or
+`s3`. Video and avif need `OGARI_FFMPEG_PATH`. Backfill downloads each image once from the
+bucket. On B2 that is normally covered by the free egress allowance.
+
+If old v6 thumbnails sit in the bucket under `thumbs/`, `ogari reconcile` lists them as
+dangling and `ogari reconcile --fix-thumbs` deletes them.
 
 ## chhoto-url
 

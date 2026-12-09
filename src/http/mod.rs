@@ -68,6 +68,7 @@ pub fn configure_panel(c: &mut web::ServiceConfig, state: &State) {
             .service(web::scope("/api").configure(handlers::api_routes))
             .configure(handlers::auth::configure_browser)
             .configure(handlers::delete::configure)
+            .configure(handlers::thumbs::configure)
             .default_service(web::to(handlers::legacy::fallback)),
     );
 }
@@ -93,13 +94,18 @@ pub fn bind(state: &State) -> std::io::Result<Bound> {
     let short_guard =
         (merged && cfg.short_url.host != cfg.base_url.host).then(|| cfg.short_url.host.clone());
 
+    let bucket_origin = (cfg.upload_mode == crate::config::UploadMode::Direct)
+        .then(|| state.bucket.browser_origin());
     let st = state.clone();
     let panel = HttpServer::new(move || {
         let st = st.clone();
         let guard = short_guard.clone();
         App::new()
             .app_data(web::Data::new(st.clone()))
-            .wrap(middleware::security_headers::panel(&st.cfg))
+            .wrap(middleware::security_headers::panel(
+                &st.cfg,
+                bucket_origin.as_deref(),
+            ))
             .configure(configure_extractors)
             .configure(|c| {
                 // Short routes first in merged mode, so `/cd/{slug}` wins over the panel.

@@ -7,8 +7,8 @@
 //!   header matching the session **and** an `Origin` (if sent) equal to `BASE_URL`'s.
 //! * A session whose user must change their password may only reach a short allow-list.
 
-use actix_web::cookie::{Cookie, SameSite, time::Duration as CookieDuration};
 use actix_web::{FromRequest, HttpRequest, dev::Payload, http::Method, web};
+use cookie::{Cookie, SameSite, time::Duration as CookieDuration};
 use futures_util::future::LocalBoxFuture;
 
 use crate::config::Config;
@@ -62,23 +62,23 @@ pub fn cookie_path(cfg: &Config) -> String {
 }
 
 pub fn session_cookie(cfg: &Config, token: &str) -> Cookie<'static> {
-    Cookie::build(session_cookie_name(cfg), token.to_string())
+    Cookie::build((session_cookie_name(cfg), token.to_string()))
         .path(cookie_path(cfg))
         .http_only(true)
         .secure(cfg.base_url.https)
         .same_site(SameSite::Lax)
         .max_age(CookieDuration::days(cfg.session_days))
-        .finish()
+        .build()
 }
 
 pub fn expired_cookie(cfg: &Config, name: &'static str, path: String) -> Cookie<'static> {
-    Cookie::build(name, "")
+    Cookie::build((name, ""))
         .path(path)
         .http_only(true)
         .secure(cfg.base_url.https)
         .same_site(SameSite::Lax)
         .max_age(CookieDuration::ZERO)
-        .finish()
+        .build()
 }
 
 fn header(req: &HttpRequest, name: &str) -> Option<String> {
@@ -126,7 +126,7 @@ async fn authenticate(req: HttpRequest) -> Result<Auth, AppError> {
         };
     }
     let token = req
-        .cookie(session_cookie_name(&state.cfg))
+        .cookie_0_18(session_cookie_name(&state.cfg))
         .map(|c| c.value().to_string())
         .filter(|t| !t.is_empty())
         .ok_or_else(|| AppError::unauthorized("not logged in"))?;
@@ -209,7 +209,7 @@ impl FromRequest for MaybeSession {
         Box::pin(async move {
             let state = state_of(&req)?;
             let Some(token) = req
-                .cookie(session_cookie_name(&state.cfg))
+                .cookie_0_18(session_cookie_name(&state.cfg))
                 .map(|c| c.value().to_string())
             else {
                 return Ok(MaybeSession(None));

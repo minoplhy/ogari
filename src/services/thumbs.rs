@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Thumbnails: a bounded single-worker queue (memory stays flat), built-in decoding for
-//! common images, optional ffmpeg for video/avif/heic, and a backfill for old files.
-//! Thumbnails are JPEGs at `thumbs/<name>.jpg`, served from the CDN like files.
+//! common images, optional ffmpeg for video/avif/heic, a backfill for old files and a
+//! relocation between storages.
+//!
+//! Thumbnails are JPEGs keyed `thumbs/<name>.jpg`, stored either locally
+//! (`DATA_DIR/thumbs`, served by the panel; the default) or in the bucket (served from
+//! `OGARI_PUBLIC_URL`), per `OGARI_THUMB_STORAGE`. Each row records its own location.
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -15,16 +19,34 @@ use tokio::sync::mpsc;
 use super::{IMMUTABLE, State};
 use crate::config::Config;
 use crate::domain::content_type::{ffmpeg_thumbnail, native_thumbnail};
+use crate::domain::thumb::local_file_name;
+pub use crate::domain::thumb::{ThumbStore, thumb_key};
 use crate::error::AppResult;
 use crate::storage::s3::{Bucket, ObjectMeta, S3Error};
 
 const SIZE: u32 = 320;
 
-/// One thumbnail to make. `source` is a local copy that the worker deletes.
+/// Where the worker reads the original from.
+pub enum ThumbSource {
+    /// A local copy the worker deletes when done (proxied uploads).
+    Local(PathBuf),
+    /// An object in the bucket (direct uploads); downloaded to a temp file first.
+    Bucket(String),
+}
+
+/// One thumbnail to make.
 pub struct ThumbJob {
     pub name: String,
-    pub source: PathBuf,
+    pub source: ThumbSource,
     pub content_type: String,
+}
+
+impl ThumbJob {
+    fn discard(&self) {
+        if let ThumbSource::Local(p) = &self.source {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 /// Sender side of the thumbnail queue. A disabled queue drops every job.
@@ -47,22 +69,102 @@ impl ThumbQueue {
     /// `false` returned (`ogari thumbs backfill` can catch up later).
     pub fn try_enqueue(&self, job: ThumbJob) -> bool {
         let Some(tx) = &self.tx else {
-            let _ = std::fs::remove_file(&job.source);
+            job.discard();
             return false;
         };
         match tx.try_send(job) {
             Ok(()) => true,
             Err(mpsc::error::TrySendError::Full(j) | mpsc::error::TrySendError::Closed(j)) => {
                 log::warn!("thumbnail queue full; skipping {}", j.name);
-                let _ = std::fs::remove_file(&j.source);
+                j.discard();
                 false
             }
         }
     }
 }
 
-pub fn thumb_key(name: &str) -> String {
-    format!("thumbs/{name}.jpg")
+/// Public URL of a thumbnail.
+pub fn url(cfg: &Config, key: &str, store: ThumbStore) -> String {
+    match store {
+        ThumbStore::S3 => cfg.file_url(key),
+        ThumbStore::Local => cfg.base_url.join(key),
+    }
+}
+
+/// Local path for a `thumbs/<name>.jpg` key, if the key is well-formed and safe.
+pub fn local_path(cfg: &Config, key: &str) -> Option<PathBuf> {
+    let name = key.strip_prefix("thumbs/")?.strip_suffix(".jpg")?;
+    local_file_name(name).map(|f| cfg.thumb_dir().join(f))
+}
+
+/// Store rendered JPEG bytes in `store`; returns the key.
+pub fn save(
+    cfg: &Config,
+    bucket: &Bucket,
+    name: &str,
+    bytes: &[u8],
+    store: ThumbStore,
+) -> Result<String, S3Error> {
+    let key = thumb_key(name);
+    match store {
+        ThumbStore::S3 => {
+            let meta = ObjectMeta {
+                content_type: "image/jpeg".into(),
+                cache_control: Some(IMMUTABLE.into()),
+                content_disposition: None,
+            };
+            bucket.put_bytes(&key, bytes, &meta)?;
+        }
+        ThumbStore::Local => {
+            let io = |e: std::io::Error| S3Error::new(0, "io", e.to_string());
+            let path = local_path(cfg, &key)
+                .ok_or_else(|| S3Error::new(0, "io", format!("unsafe file name {name}")))?;
+            std::fs::create_dir_all(cfg.thumb_dir()).map_err(io)?;
+            // Write then rename, so a reader never sees half a file.
+            let tmp = cfg
+                .thumb_dir()
+                .join(format!(".tmp-{}", crate::util::random_alnum(12, false)));
+            std::fs::write(&tmp, bytes).map_err(io)?;
+            if let Err(e) = std::fs::rename(&tmp, &path) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(io(e));
+            }
+        }
+    }
+    Ok(key)
+}
+
+/// Delete a thumbnail; a missing one counts as deleted.
+pub fn remove(cfg: &Config, bucket: &Bucket, key: &str, store: ThumbStore) -> Result<(), S3Error> {
+    match store {
+        ThumbStore::S3 => bucket.delete(key),
+        ThumbStore::Local => match local_path(cfg, key).map(std::fs::remove_file) {
+            None | Some(Ok(())) => Ok(()),
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Some(Err(e)) => Err(S3Error::new(0, "io", e.to_string())),
+        },
+    }
+}
+
+/// Fetch an object to a temp file, render, store. Used by the worker and backfill.
+fn render_from_bucket(
+    cfg: &Config,
+    bucket: &Bucket,
+    object_key: &str,
+    content_type: &str,
+) -> Result<Vec<u8>, String> {
+    let tmp = cfg
+        .tmp_dir()
+        .join(format!("th-{}", crate::util::random_alnum(12, false)));
+    let r = (|| {
+        std::fs::create_dir_all(cfg.tmp_dir()).map_err(|e| e.to_string())?;
+        bucket
+            .get_to_file(object_key, &tmp, cfg.max_upload_bytes)
+            .map_err(|e| e.to_string())?;
+        render(cfg, &tmp, content_type)
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    r
 }
 
 /// Whether this instance can and should thumbnail this type.
@@ -88,11 +190,18 @@ async fn process(state: &State, job: ThumbJob) -> AppResult<()> {
     let cfg = state.cfg.clone();
     let bucket = state.bucket.clone();
     let name = job.name.clone();
+    let store = state.cfg.thumb_storage;
     let made = web::block(move || {
-        let out = render(&cfg, &job.source, &job.content_type);
-        let _ = std::fs::remove_file(&job.source);
+        let out = match &job.source {
+            ThumbSource::Local(p) => {
+                let r = render(&cfg, p, &job.content_type);
+                let _ = std::fs::remove_file(p);
+                r
+            }
+            ThumbSource::Bucket(key) => render_from_bucket(&cfg, &bucket, key, &job.content_type),
+        };
         let bytes = out.map_err(|e| S3Error::new(0, "render", e))?;
-        upload(&bucket, &job.name, &bytes)
+        save(&cfg, &bucket, &job.name, &bytes, store)
     })
     .await?;
     let key = match made {
@@ -105,26 +214,14 @@ async fn process(state: &State, job: ThumbJob) -> AppResult<()> {
     };
     if !state
         .db
-        .file_set_thumb(name.clone(), Some(key.clone()))
+        .file_set_thumb(name.clone(), Some((key.clone(), store)))
         .await?
     {
         // The file was deleted while we worked: don't leave a dangling thumbnail.
-        let bucket = state.bucket.clone();
-        web::block(move || bucket.delete(&key)).await??;
+        let (cfg, bucket) = (state.cfg.clone(), state.bucket.clone());
+        web::block(move || remove(&cfg, &bucket, &key, store)).await??;
     }
     Ok(())
-}
-
-/// Upload rendered JPEG bytes; returns the thumbnail key.
-pub fn upload(bucket: &Bucket, name: &str, bytes: &[u8]) -> Result<String, S3Error> {
-    let key = thumb_key(name);
-    let meta = ObjectMeta {
-        content_type: "image/jpeg".into(),
-        cache_control: Some(IMMUTABLE.into()),
-        content_disposition: None,
-    };
-    bucket.put_bytes(&key, bytes, &meta)?;
-    Ok(key)
 }
 
 /// Render a JPEG thumbnail for a local file.
@@ -242,38 +339,30 @@ pub async fn backfill(
 ) -> AppResult<BackfillReport> {
     let mut rep = BackfillReport::default();
     let files = state.db.files_needing_thumbs(user_id).await?;
-    std::fs::create_dir_all(state.cfg.tmp_dir())?;
+    let store = state.cfg.thumb_storage;
     for f in files {
         if !wanted(&state.cfg, &f.content_type) {
             rep.skipped += 1;
             continue;
         }
         if dry_run {
-            println!("would thumbnail {}", f.name);
+            println!("would thumbnail {} ({})", f.name, store.as_str());
             rep.made += 1;
             continue;
         }
-        let cfg = state.cfg.clone();
-        let bucket = state.bucket.clone();
+        let (cfg, bucket) = (state.cfg.clone(), state.bucket.clone());
         let (key, name, ct) = (f.object_key.clone(), f.name.clone(), f.content_type.clone());
         let res = web::block(move || {
-            let tmp = cfg
-                .tmp_dir()
-                .join(format!("bf-{}", crate::util::random_alnum(12, false)));
-            let r = (|| {
-                bucket
-                    .get_to_file(&key, &tmp, cfg.max_upload_bytes)
-                    .map_err(|e| e.to_string())?;
-                let bytes = render(&cfg, &tmp, &ct)?;
-                upload(&bucket, &name, &bytes).map_err(|e| e.to_string())
-            })();
-            let _ = std::fs::remove_file(&tmp);
-            r
+            let bytes = render_from_bucket(&cfg, &bucket, &key, &ct)?;
+            save(&cfg, &bucket, &name, &bytes, store).map_err(|e| e.to_string())
         })
         .await?;
         match res {
             Ok(tk) => {
-                state.db.file_set_thumb(f.name.clone(), Some(tk)).await?;
+                state
+                    .db
+                    .file_set_thumb(f.name.clone(), Some((tk, store)))
+                    .await?;
                 println!("thumbnail made for {}", f.name);
                 rep.made += 1;
             }
@@ -282,6 +371,85 @@ pub async fn backfill(
                 rep.failed += 1;
             }
         }
+    }
+    Ok(rep)
+}
+
+/// Summary of a relocation run.
+#[derive(Debug, Default)]
+pub struct RelocateReport {
+    pub moved: usize,
+    pub already: usize,
+    pub failed: usize,
+}
+
+/// Move every thumbnail to `to`. Per file: copy, update the row, then delete the old
+/// copy — so an interrupted run is safe to repeat.
+pub async fn relocate(state: &State, to: ThumbStore, dry_run: bool) -> AppResult<RelocateReport> {
+    let mut rep = RelocateReport::default();
+    for row in state.db.file_objects().await? {
+        let (Some(key), Some(from)) = (row.thumb_key.clone(), row.thumb_store) else {
+            continue;
+        };
+        if from == to {
+            rep.already += 1;
+            continue;
+        }
+        if dry_run {
+            println!("would move {key} {} -> {}", from.as_str(), to.as_str());
+            rep.moved += 1;
+            continue;
+        }
+        let (cfg, bucket, name, k) = (
+            state.cfg.clone(),
+            state.bucket.clone(),
+            row.name.clone(),
+            key.clone(),
+        );
+        let copied = web::block(move || {
+            let bytes = match from {
+                ThumbStore::Local => local_path(&cfg, &k)
+                    .ok_or_else(|| "unsafe key".to_string())
+                    .and_then(|p| std::fs::read(p).map_err(|e| e.to_string()))?,
+                ThumbStore::S3 => {
+                    let tmp = cfg
+                        .tmp_dir()
+                        .join(format!("mv-{}", crate::util::random_alnum(12, false)));
+                    std::fs::create_dir_all(cfg.tmp_dir()).map_err(|e| e.to_string())?;
+                    let r = bucket
+                        .get_to_file(&k, &tmp, 64 << 20)
+                        .map_err(|e| e.to_string())
+                        .and_then(|_| std::fs::read(&tmp).map_err(|e| e.to_string()));
+                    let _ = std::fs::remove_file(&tmp);
+                    r?
+                }
+            };
+            save(&cfg, &bucket, &name, &bytes, to).map_err(|e| e.to_string())
+        })
+        .await?;
+        let new_key = match copied {
+            Ok(k) => k,
+            Err(e) => {
+                println!("could not move {key}: {e}");
+                rep.failed += 1;
+                continue;
+            }
+        };
+        if !state
+            .db
+            .file_set_thumb(row.name.clone(), Some((new_key, to)))
+            .await?
+        {
+            continue; // file deleted meanwhile; reconcile cleans up the copy
+        }
+        let (cfg, bucket, k) = (state.cfg.clone(), state.bucket.clone(), key.clone());
+        if let Err(e) = web::block(move || remove(&cfg, &bucket, &k, from)).await? {
+            println!("moved {key} but could not delete the old copy: {e}");
+        }
+        if from == ThumbStore::S3 {
+            state.purge_later(vec![state.cfg.file_url(&key)]);
+        }
+        rep.moved += 1;
     }
     Ok(rep)
 }

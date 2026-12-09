@@ -33,7 +33,7 @@ pub(crate) fn table_exists(c: &Connection, table: &str) -> bool {
 
 pub(crate) fn has_column(c: &Connection, table: &str, column: &str) -> bool {
     c.prepare(&format!("SELECT * FROM \"{table}\" LIMIT 0"))
-        .is_ok_and(|st| st.column_names().contains(&column))
+        .is_ok_and(|st| st.column_names().any(|c| c == column))
 }
 
 pub(crate) fn count(c: &Connection, table: &str) -> i64 {

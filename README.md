@@ -2,12 +2,15 @@
 
 A small self-hosted **file host** and **URL shortener** in one Rust binary.
 
-- **Files** are uploaded through OGARI into an S3-compatible bucket (Backblaze B2) and
-  served **straight from your CDN** (Cloudflare) under permanent links. Downloads never
-  touch the server.
+- **Files** go into an S3-compatible bucket (Backblaze B2 or any other) and are served
+  **straight from your public URL**: any CDN in front of the bucket, or the bucket itself,
+  under permanent links. Downloads never touch the server, and by default dashboard
+  uploads don't either: the browser uploads straight to the bucket with short-lived
+  signed URLs.
 - **Short links** run on their own listener with a tiny surface: `/{slug}` → redirect,
   counting hits and nothing else (no IPs, no cookies, no tracking).
-- **Dashboard** with drag-and-drop/paste uploads, thumbnails, search, bulk delete, link
+- **Dashboard** with drag-and-drop/paste uploads, thumbnails (stored locally or in the
+  bucket), search, bulk delete, link
   management, API keys, ShareX configs, per-user quotas and an admin storage-health page.
 - **Migrates** chibisafe v6 (users, API keys, files, quotas) and chhoto-url (slugs and hit
   counts), so old file links, old ShareX configs and old short links keep working.
@@ -18,8 +21,9 @@ works under any sub-path (`https://xx.com/ogaripanel`).
 ## How it fits together
 
 ```
- ShareX / browser ──► panel  :4567  (BASE_URL)   ── upload ──► B2 bucket ──► Cloudflare ──► PUBLIC_URL/<name>
-                       └ dashboard, API, v6 /api/upload, delete links, legacy /<name> → 301 CDN
+ ShareX / API ─────► panel  :4567  (BASE_URL)   ── upload ──► bucket ──► CDN (any, optional) ──► PUBLIC_URL/<name>
+ dashboard ────────► panel: signed URL ─────────── upload ──┘   (direct mode; falls back to the panel)
+                       └ dashboard, API, v6 /api/upload, delete links, thumbnails, legacy /<name> → 301
  visitors ─────────► short  :4568  (SHORT_URL)  ── 308 ──► destination
 ```
 
@@ -31,7 +35,7 @@ no session, auth or upload code at all. Set `OGARI_SHORT_LISTEN=off` to serve bo
 ```sh
 cp .env.example .env          # fill in URLs and B2 credentials
 mkdir data && sudo chown 1000:1000 data
-docker compose up -d --build
+docker compose up -d          # published image; self-build: add -f compose.yaml -f compose.build.yaml --build
 docker compose logs ogari     # shows the temporary admin password if OGARI_ADMIN_PASSWORD is empty
 ```
 
@@ -85,14 +89,17 @@ lists them all with defaults. The important ones:
   cookie scoped to the mount path; state-changing requests need a CSRF header **and** a
   matching `Origin`. Login and OIDC callbacks are rate limited per IP and per user.
 - Uploaded HTML/SVG/XML/JS/CSS is stored as `text/plain`, so nothing can execute from your
-  CDN domain. Also add the Cloudflare response headers from [docs/deploy.md](docs/deploy.md).
-- Deletes: the object and thumbnail are removed first, then the record; Cloudflare is purged
-  when configured. An intent log makes interrupted uploads/deletes recover on restart.
+  public domain. Also add the response headers from [docs/deploy.md](docs/deploy.md) on
+  whatever serves `PUBLIC_URL`.
+- Direct uploads: the server picks the name, signs the content type and exact size into
+  the URL, reserves quota first and checks the object (HEAD) before recording it.
+- Deletes: the object and thumbnail are removed first, then the record; the CDN cache is
+  purged when a purge hook is configured (generic webhook, or built-in providers). An intent log makes interrupted uploads/deletes recover on restart.
 - B2 keeps old file versions by default; set the lifecycle rule **Keep only the last version**.
 
 ## Documentation
 
-- [docs/deploy.md](docs/deploy.md): B2, Cloudflare, `.env`, cutover checklist
+- [docs/deploy.md](docs/deploy.md): bucket, CORS, CDN (any), `.env`, cutover checklist
 - [docs/migration.md](docs/migration.md): chibisafe v6 and chhoto-url imports
 - [docs/reverse-proxy.md](docs/reverse-proxy.md): Caddy and nginx, root and sub-path
 - [docs/oidc.md](docs/oidc.md): single sign-on (Gitea/Forgejo, GitLab, Authentik, …)

@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: MIT
+# Runs the published image. To build from source instead, see compose.build.yaml.
+#
 # Both ports are bound to localhost only: put your reverse proxy (Caddy/nginx) in front.
 #   panel     → 127.0.0.1:4567  (e.g. cbs.example.com/ or xx.com/ogaripanel/)
 #   shortener → 127.0.0.1:4568  (e.g. yyy.example.com/cd/)
 services:
   ogari:
-    # Published multi-arch image (amd64, arm64). Pin a version in production, e.g. :0.1
-    # `docker compose build` still builds from source using the Dockerfile.
-    image: ghcr.io/minoplhy/ogari:latest
-    build: .
+    # Tags: latest (newest release), X.Y / X.Y.Z (pinned, recommended for production),
+    # dev (every push to master). Set OGARI_TAG in .env to choose.
+    image: ghcr.io/minoplhy/ogari:${OGARI_TAG:-latest}
     restart: unless-stopped
     env_file: .env
     volumes:

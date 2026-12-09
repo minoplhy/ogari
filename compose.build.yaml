@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# Self-build: layer this over compose.yaml to build the image from this checkout instead
+# of pulling it. The result is tagged ogari:local, so it never shadows the published image.
+#
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+services:
+  ogari:
+    image: ogari:local
+    build: .
+    pull_policy: build

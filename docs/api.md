@@ -22,6 +22,23 @@ All paths are relative to `OGARI_BASE_URL` (e.g. `https://cbs.example.com/api/fi
 
 Errors: `413 too_large` (over `OGARI_MAX_UPLOAD_MB`), `403 quota_exceeded`.
 
+`thumbnailUrl` points at `<base>/thumbs/<name>.jpg` (local thumbnails, served by the panel)
+or at `PUBLIC_URL/thumbs/<name>.jpg` (bucket thumbnails).
+
+### Direct uploads (dashboard)
+
+These endpoints are used by the dashboard when `OGARI_UPLOAD_MODE=direct`. They need a
+browser session and CSRF; API keys get `403 session_required`. Use `POST /api/files`
+from scripts.
+
+| Method & path | Notes |
+|---|---|
+| `POST /api/files/direct` | `{"name", "size", "type"?}` → `{id, name, url?, headers, multipart?, expiresAt}`. Quota is reserved now. `409 direct_disabled` in proxy mode. |
+| `PUT <url>` (to the bucket) | Small files: send exactly `headers` and a body of exactly `size` bytes. |
+| `POST /api/files/direct/{id}/parts` | `{"parts": [n, …]}` (max 50) → `{urls: [{n, url}]}`, for multipart uploads. `multipart` = `{partSize, parts, urls}` holds the first batch. |
+| `POST /api/files/direct/{id}/complete` | `{}`, or `{"parts": [{"n", "etag"}, …]}` for multipart. The object is checked (HEAD: size and type) and recorded. Returns the same as `POST /api/files`. Errors: `upload_incomplete`, `upload_mismatch`. |
+| `DELETE /api/files/direct/{id}` | Cancel; the object or multipart upload is removed. |
+
 ### chibisafe v6 compatibility
 
 `POST /api/upload` with `x-api-key` and a multipart file returns

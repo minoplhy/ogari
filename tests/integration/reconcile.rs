@@ -30,6 +30,7 @@ fn finds_and_repairs_drift() {
         block_on(reconcile::run(
             &app.state.db,
             app.state.bucket.clone(),
+            &app.state.cfg.thumb_dir(),
             &opts,
         ))
         .unwrap()

@@ -3,12 +3,13 @@
 //! record to an object. Read-only by default; repairs are opt-in.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use actix_web::web;
 use serde::{Deserialize, Serialize};
 
-use crate::db::{Db, NewFile};
+use crate::db::{Db, NewFile, ThumbStore};
 use crate::domain::content_type;
 use crate::error::{AppError, AppResult};
 use crate::storage::s3::{Bucket, VersionSample};
@@ -44,9 +45,17 @@ pub struct Report {
     pub size_mismatches: Vec<SizeMismatch>,
     /// Objects with no row (excluding thumbnails, quarantine and legacy prefixes).
     pub orphans: Vec<ObjectEntry>,
+    /// Thumbnail objects in the bucket.
     pub thumbnails: usize,
+    /// Bucket thumbnails no row refers to.
     pub dangling_thumbnails: Vec<String>,
-    /// Rows pointing at a thumbnail object that does not exist.
+    /// Thumbnail files in `DATA_DIR/thumbs`.
+    #[serde(default)]
+    pub local_thumbnails: usize,
+    /// Local thumbnail files no row refers to (file names).
+    #[serde(default)]
+    pub dangling_local_thumbnails: Vec<String>,
+    /// Rows pointing at a thumbnail (bucket or local) that does not exist.
     pub missing_thumbnails: Vec<String>,
     pub files_without_thumbnail: usize,
     pub quarantine_unmapped: Vec<ObjectEntry>,
@@ -61,6 +70,7 @@ impl Report {
             && self.size_mismatches.is_empty()
             && self.orphans.is_empty()
             && self.dangling_thumbnails.is_empty()
+            && self.dangling_local_thumbnails.is_empty()
             && self.missing_thumbnails.is_empty()
             && self.quarantine_unmapped.is_empty()
     }
@@ -79,8 +89,29 @@ pub struct Options {
     pub dry_run: bool,
 }
 
-/// Run a check (and any requested repairs). The report is saved for the admin page.
-pub async fn run(db: &Db, bucket: Arc<Bucket>, opts: &Options) -> AppResult<Report> {
+/// `*.jpg` files directly inside the local thumbnail directory (missing dir = none).
+fn local_thumb_files(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| {
+                    !n.starts_with('.') && Path::new(n).extension().is_some_and(|e| e == "jpg")
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Run a check (and any requested repairs). `thumb_dir` is where local thumbnails
+/// live. The report is saved for the admin page.
+pub async fn run(
+    db: &Db,
+    bucket: Arc<Bucket>,
+    thumb_dir: &Path,
+    opts: &Options,
+) -> AppResult<Report> {
     let b = bucket.clone();
     let listed = web::block(move || b.list_all()).await??;
     let b = bucket.clone();
@@ -103,7 +134,23 @@ pub async fn run(db: &Db, bucket: Arc<Bucket>, opts: &Options) -> AppResult<Repo
     let in_bucket: HashMap<&str, u64> = listed.iter().map(|o| (o.key.as_str(), o.size)).collect();
     let by_key: HashMap<&str, &crate::db::ObjectRow> =
         rows.iter().map(|r| (r.object_key.as_str(), r)).collect();
-    let thumb_refs: HashSet<&str> = rows.iter().filter_map(|r| r.thumb_key.as_deref()).collect();
+    let refs = |store: ThumbStore| -> HashSet<&str> {
+        rows.iter()
+            .filter(|r| r.thumb_store == Some(store))
+            .filter_map(|r| r.thumb_key.as_deref())
+            .collect()
+    };
+    let thumb_refs = refs(ThumbStore::S3);
+    let local_refs = refs(ThumbStore::Local);
+    let local_files: HashSet<String> = local_thumb_files(thumb_dir).into_iter().collect();
+    rep.local_thumbnails = local_files.len();
+    let mut dangling_local: Vec<String> = local_files
+        .iter()
+        .filter(|f| !local_refs.contains(format!("thumbs/{f}").as_str()))
+        .cloned()
+        .collect();
+    dangling_local.sort();
+    rep.dangling_local_thumbnails = dangling_local;
 
     for o in &listed {
         let entry = || ObjectEntry {
@@ -137,8 +184,14 @@ pub async fn run(db: &Db, bucket: Arc<Bucket>, opts: &Options) -> AppResult<Repo
         if !in_bucket.contains_key(r.object_key.as_str()) {
             rep.missing.push(r.name.clone());
         }
+        let thumb_present = |t: &str| match r.thumb_store {
+            Some(ThumbStore::Local) => t
+                .strip_prefix("thumbs/")
+                .is_some_and(|f| local_files.contains(f)),
+            _ => in_bucket.contains_key(t),
+        };
         match &r.thumb_key {
-            Some(t) if !in_bucket.contains_key(t.as_str()) => {
+            Some(t) if !thumb_present(t) => {
                 rep.missing_thumbnails.push(r.name.clone());
             }
             None if !r.quarantined
@@ -150,7 +203,7 @@ pub async fn run(db: &Db, bucket: Arc<Bucket>, opts: &Options) -> AppResult<Repo
         }
     }
 
-    repair(db, &bucket, opts, &rows, &mut rep).await?;
+    repair(db, &bucket, thumb_dir, opts, &rows, &mut rep).await?;
     db.meta_set(
         REPORT_KEY.into(),
         serde_json::to_string(&rep).map_err(AppError::internal)?,
@@ -169,6 +222,7 @@ fn guess_type(key: &str) -> String {
 async fn repair(
     db: &Db,
     bucket: &Arc<Bucket>,
+    thumb_dir: &Path,
     opts: &Options,
     rows: &[crate::db::ObjectRow],
     rep: &mut Report,
@@ -254,6 +308,16 @@ async fn repair(
                 web::block(move || b.delete(&k)).await??;
             }
         }
+        for f in rep.dangling_local_thumbnails.clone() {
+            rep.actions
+                .push(format!("{verb} delete dangling local thumbnail {f}"));
+            if !opts.dry_run
+                && let Err(e) = std::fs::remove_file(thumb_dir.join(&f))
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(e.into());
+            }
+        }
         for name in rep.missing_thumbnails.clone() {
             rep.actions
                 .push(format!("{verb} clear missing thumbnail of {name}"));
@@ -269,7 +333,8 @@ async fn repair(
 pub fn summary(rep: &Report) -> String {
     let mut s = format!(
         "bucket objects: {}\ndb files: {}\nmapped: {}\nmissing objects: {}\nsize mismatches: {}\n\
-         orphans: {}\nthumbnails: {} (dangling {}, missing {}, files without: {})\n\
+         orphans: {}\nthumbnails: {} in bucket (dangling {}), {} local (dangling {}); \
+         missing {}, files without: {}\n\
          unmapped quarantine objects: {}\n",
         rep.bucket_objects,
         rep.db_files,
@@ -279,6 +344,8 @@ pub fn summary(rep: &Report) -> String {
         rep.orphans.len(),
         rep.thumbnails,
         rep.dangling_thumbnails.len(),
+        rep.local_thumbnails,
+        rep.dangling_local_thumbnails.len(),
         rep.missing_thumbnails.len(),
         rep.files_without_thumbnail,
         rep.quarantine_unmapped.len(),

@@ -20,7 +20,13 @@ use rusqlite::{Connection, ErrorCode};
 use crate::db::model::{DbError, DbResult};
 
 /// Ordered migrations. Versions match `migrations/<backend>/NNNN_*.sql` everywhere.
-const MIGRATIONS: &[(u32, &str)] = &[(1, include_str!("../../../migrations/sqlite/0001_init.sql"))];
+const MIGRATIONS: &[(u32, &str)] = &[
+    (1, include_str!("../../../migrations/sqlite/0001_init.sql")),
+    (
+        2,
+        include_str!("../../../migrations/sqlite/0002_thumb_location.sql"),
+    ),
+];
 
 const POOL_SIZE: usize = 4;
 

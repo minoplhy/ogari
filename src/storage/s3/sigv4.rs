@@ -104,14 +104,22 @@ pub fn canonical_request(req: &Request<'_>) -> (String, String) {
     (creq, signed)
 }
 
-/// The `Authorization` header value.
-pub fn authorization(creds: &Credentials<'_>, req: &Request<'_>) -> String {
-    let date = &req.amz_date[..8];
-    let scope = format!("{date}/{}/{}/aws4_request", creds.region, creds.service);
-    let (creq, signed) = canonical_request(req);
+/// Credential scope `date/region/service/aws4_request`.
+fn scope(creds: &Credentials<'_>, amz_date: &str) -> String {
+    format!(
+        "{}/{}/{}/aws4_request",
+        &amz_date[..8],
+        creds.region,
+        creds.service
+    )
+}
+
+/// Signature over a canonical request.
+fn signature(creds: &Credentials<'_>, amz_date: &str, creq: &str) -> String {
+    let date = &amz_date[..8];
     let string_to_sign = format!(
-        "AWS4-HMAC-SHA256\n{}\n{scope}\n{}",
-        req.amz_date,
+        "AWS4-HMAC-SHA256\n{amz_date}\n{}\n{}",
+        scope(creds, amz_date),
         hex(&Sha256::digest(creq.as_bytes()))
     );
     let k_date = hmac(
@@ -121,11 +129,57 @@ pub fn authorization(creds: &Credentials<'_>, req: &Request<'_>) -> String {
     let k_region = hmac(&k_date, creds.region.as_bytes());
     let k_service = hmac(&k_region, creds.service.as_bytes());
     let k_signing = hmac(&k_service, b"aws4_request");
-    let signature = hex(&hmac(&k_signing, string_to_sign.as_bytes()));
+    hex(&hmac(&k_signing, string_to_sign.as_bytes()))
+}
+
+/// The `Authorization` header value.
+pub fn authorization(creds: &Credentials<'_>, req: &Request<'_>) -> String {
+    let (creq, signed) = canonical_request(req);
+    let signature = signature(creds, req.amz_date, &creq);
     format!(
-        "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={signature}",
-        creds.access_key
+        "AWS4-HMAC-SHA256 Credential={}/{}, SignedHeaders={signed}, Signature={signature}",
+        creds.access_key,
+        scope(creds, req.amz_date)
     )
+}
+
+/// Query-string authentication (a presigned URL). `req.query` holds the request's own
+/// parameters (e.g. `partNumber`); `req.headers` must include `host` and every header
+/// the client will be required to send unchanged. Returns the complete query, including
+/// `X-Amz-Signature`. The payload is always `UNSIGNED-PAYLOAD`.
+pub fn presign_query(
+    creds: &Credentials<'_>,
+    req: &Request<'_>,
+    expires_secs: u64,
+) -> Vec<(String, String)> {
+    let mut names: Vec<String> = req
+        .headers
+        .iter()
+        .map(|(k, _)| k.to_ascii_lowercase())
+        .collect();
+    names.sort();
+    let mut query: Vec<(String, String)> = req.query.to_vec();
+    query.extend([
+        (
+            "X-Amz-Algorithm".to_string(),
+            "AWS4-HMAC-SHA256".to_string(),
+        ),
+        (
+            "X-Amz-Credential".to_string(),
+            format!("{}/{}", creds.access_key, scope(creds, req.amz_date)),
+        ),
+        ("X-Amz-Date".to_string(), req.amz_date.to_string()),
+        ("X-Amz-Expires".to_string(), expires_secs.to_string()),
+        ("X-Amz-SignedHeaders".to_string(), names.join(";")),
+    ]);
+    let (creq, _) = canonical_request(&Request {
+        query: &query,
+        payload_hash: UNSIGNED_PAYLOAD,
+        ..*req
+    });
+    let sig = signature(creds, req.amz_date, &creq);
+    query.push(("X-Amz-Signature".to_string(), sig));
+    query
 }
 
 #[cfg(test)]
@@ -256,6 +310,31 @@ mod tests {
         assert_eq!(
             sig(&authorization(&s3_creds(), &req)),
             "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+        );
+    }
+
+    /// S3 documentation example: presigned GET URL valid for 86400 seconds.
+    #[test]
+    fn s3_doc_presigned_url() {
+        let headers = h(&[("host", "examplebucket.s3.amazonaws.com")]);
+        let req = Request {
+            method: "GET",
+            path: "/test.txt",
+            query: &[],
+            headers: &headers,
+            payload_hash: UNSIGNED_PAYLOAD,
+            amz_date: "20130524T000000Z",
+        };
+        let q = presign_query(&s3_creds(), &req, 86400);
+        let get = |k: &str| q.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("X-Amz-SignedHeaders"), Some("host"));
+        assert_eq!(
+            get("X-Amz-Credential"),
+            Some("AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request")
+        );
+        assert_eq!(
+            get("X-Amz-Signature"),
+            Some("aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404")
         );
     }
 

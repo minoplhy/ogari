@@ -5,6 +5,8 @@ use std::fmt;
 
 use serde::Serialize;
 
+pub use crate::domain::thumb::ThumbStore;
+
 /// Database error, identical across backends.
 #[derive(Debug)]
 pub enum DbError {
@@ -123,6 +125,8 @@ pub struct FileRec {
     pub size: i64,
     pub sha256: Option<String>,
     pub thumb_key: Option<String>,
+    /// Set whenever `thumb_key` is.
+    pub thumb_store: Option<ThumbStore>,
     pub quarantined: bool,
     pub source: String,
     pub status: String,
@@ -197,7 +201,7 @@ pub struct Page<T> {
 #[derive(Debug, Clone)]
 pub struct PendingOp {
     pub id: i64,
-    /// `upload` or `delete`.
+    /// `upload`, `direct` (browser upload; `extra_key` = multipart upload id) or `delete`.
     pub kind: String,
     pub object_key: String,
     pub extra_key: Option<String>,
@@ -211,6 +215,7 @@ pub struct ObjectRow {
     pub object_key: String,
     pub size: i64,
     pub thumb_key: Option<String>,
+    pub thumb_store: Option<ThumbStore>,
     pub quarantined: bool,
     pub status: String,
 }

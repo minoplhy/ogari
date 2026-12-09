@@ -4,7 +4,7 @@
 
 use super::model::{
     ApiKey, DbError, DbResult, FileQuery, FileRec, Identity, Link, LinkQuery, NewFile, NewIdentity,
-    NewLink, NewUser, ObjectRow, OidcState, Page, PendingOp, Session, User, UserStats,
+    NewLink, NewUser, ObjectRow, OidcState, Page, PendingOp, Session, ThumbStore, User, UserStats,
 };
 #[cfg(feature = "sqlite")]
 use super::sqlite::SqliteDb;
@@ -91,7 +91,8 @@ repository! {
     fn file_by_delete_token(hash: String) -> Option<FileRec>;
     fn file_list(q: FileQuery) -> Page<FileRec>;
     fn file_delete(name: String) -> bool;
-    fn file_set_thumb(name: String, thumb_key: Option<String>) -> bool;
+    /// Set (or clear, with `None`) a file's thumbnail key and where it is stored.
+    fn file_set_thumb(name: String, thumb: Option<(String, ThumbStore)>) -> bool;
     fn file_set_status(name: String, status: String, now: i64) -> bool;
     fn file_set_content_type(name: String, content_type: String) -> bool;
     fn file_objects() -> Vec<ObjectRow>;
@@ -106,6 +107,7 @@ repository! {
     fn link_hit(slug: String) -> Option<String>;
 
     fn pending_add(kind: String, object_key: String, extra_key: Option<String>) -> i64;
+    fn pending_set_extra(id: i64, extra_key: Option<String>) -> ();
     fn pending_remove(id: i64) -> ();
     fn pending_all() -> Vec<PendingOp>;
 

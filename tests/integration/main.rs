@@ -5,9 +5,13 @@
 #![allow(clippy::unwrap_used, clippy::pedantic)]
 
 mod harness;
+mod mock_cdn;
 mod mock_oidc;
 mod mock_s3;
 
+mod cdn;
+mod devserver;
+mod direct;
 mod flows;
 mod import;
 mod oidc;

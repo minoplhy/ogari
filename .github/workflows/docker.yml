@@ -1,16 +1,23 @@
 # SPDX-License-Identifier: MIT
-# On a version tag (v1.2.3): run CI, build the image natively on amd64 and arm64, push both
-# by digest to GHCR, then publish one multi-arch manifest with the semver tags.
-#   v1.2.3      → :1.2.3  :1.2  :1  :latest
-#   v1.2.3-rc.1 → :1.2.3-rc.1        (pre-releases never move :latest)
-name: Release
+# Every push to master and every version tag: run CI, build the image natively on amd64
+# and arm64, push both by digest to GHCR, then publish one multi-arch manifest.
+#   push to master → :dev  :sha-<short>
+#   v1.2.3         → :1.2.3  :1.2  :1  :latest
+#   v1.2.3-rc.1    → :1.2.3-rc.1        (pre-releases never move :latest)
+name: Docker
 
 on:
   push:
+    branches: [master]
     tags: ["v*.*.*"]
 
 permissions:
   contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  # A newer push to master supersedes an older dev build; tag builds always finish.
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
@@ -97,10 +104,14 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE }}
+          flavor: latest=false
           tags: |
+            type=raw,value=dev,enable=${{ github.ref_type == 'branch' }}
+            type=sha,prefix=sha-,format=short,enable=${{ github.ref_type == 'branch' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
       - name: Create multi-arch manifest
         working-directory: ${{ runner.temp }}/digests
         run: |
@@ -108,6 +119,4 @@ jobs:
             $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf "$IMAGE@sha256:%s " *)
       - name: Inspect
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: docker buildx imagetools inspect "$IMAGE:$VERSION"
+        run: docker buildx imagetools inspect "$(jq -r '.tags[0]' <<< "$DOCKER_METADATA_OUTPUT_JSON")"
