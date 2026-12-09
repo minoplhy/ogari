@@ -1,0 +1,8 @@
+target
+data
+.env
+.git
+artifacts
+docs
+*.md
+!README.md

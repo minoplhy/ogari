@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: MIT
+//! Bucket ⇄ database consistency: every object should map to a record and every
+//! record to an object. Read-only by default; repairs are opt-in.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use actix_web::web;
+use serde::{Deserialize, Serialize};
+
+use crate::db::{Db, NewFile};
+use crate::domain::content_type;
+use crate::error::{AppError, AppResult};
+use crate::storage::s3::{Bucket, VersionSample};
+use crate::util::now;
+
+/// Meta key under which the latest report is stored (admin Storage page).
+pub const REPORT_KEY: &str = "reconcile_report";
+/// Key prefixes left behind by chibisafe v7 migration attempts.
+pub const LEGACY_PREFIXES: &[&str] = &["chibisafe/", "chibisafe-test/"];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ObjectEntry {
+    pub key: String,
+    pub size: u64,
+    pub last_modified: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SizeMismatch {
+    pub key: String,
+    pub db_size: i64,
+    pub bucket_size: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Report {
+    pub generated_at: i64,
+    pub bucket_objects: usize,
+    pub db_files: usize,
+    pub mapped: usize,
+    /// Rows whose object is gone.
+    pub missing: Vec<String>,
+    pub size_mismatches: Vec<SizeMismatch>,
+    /// Objects with no row (excluding thumbnails, quarantine and legacy prefixes).
+    pub orphans: Vec<ObjectEntry>,
+    pub thumbnails: usize,
+    pub dangling_thumbnails: Vec<String>,
+    /// Rows pointing at a thumbnail object that does not exist.
+    pub missing_thumbnails: Vec<String>,
+    pub files_without_thumbnail: usize,
+    pub quarantine_unmapped: Vec<ObjectEntry>,
+    pub legacy: BTreeMap<String, usize>,
+    pub versions: Option<VersionSample>,
+    pub actions: Vec<String>,
+}
+
+impl Report {
+    pub fn is_clean(&self) -> bool {
+        self.missing.is_empty()
+            && self.size_mismatches.is_empty()
+            && self.orphans.is_empty()
+            && self.dangling_thumbnails.is_empty()
+            && self.missing_thumbnails.is_empty()
+            && self.quarantine_unmapped.is_empty()
+    }
+}
+
+/// Opt-in repairs.
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub mark_missing: bool,
+    /// Create rows for orphans, owned by this user id.
+    pub adopt_owner: Option<i64>,
+    pub delete_orphans: bool,
+    /// With `delete_orphans`: also delete legacy-prefix objects.
+    pub include_legacy: bool,
+    pub fix_thumbs: bool,
+    pub dry_run: bool,
+}
+
+/// Run a check (and any requested repairs). The report is saved for the admin page.
+pub async fn run(db: &Db, bucket: Arc<Bucket>, opts: &Options) -> AppResult<Report> {
+    let b = bucket.clone();
+    let listed = web::block(move || b.list_all()).await??;
+    let b = bucket.clone();
+    let versions = match web::block(move || b.sample_versions()).await? {
+        Ok(v) => Some(v),
+        Err(e) => {
+            log::info!("version sampling unavailable: {e}");
+            None
+        }
+    };
+    let rows = db.file_objects().await?;
+
+    let mut rep = Report {
+        generated_at: now(),
+        bucket_objects: listed.len(),
+        db_files: rows.len(),
+        versions,
+        ..Report::default()
+    };
+    let in_bucket: HashMap<&str, u64> = listed.iter().map(|o| (o.key.as_str(), o.size)).collect();
+    let by_key: HashMap<&str, &crate::db::ObjectRow> =
+        rows.iter().map(|r| (r.object_key.as_str(), r)).collect();
+    let thumb_refs: HashSet<&str> = rows.iter().filter_map(|r| r.thumb_key.as_deref()).collect();
+
+    for o in &listed {
+        let entry = || ObjectEntry {
+            key: o.key.clone(),
+            size: o.size,
+            last_modified: o.last_modified.clone(),
+        };
+        if let Some(r) = by_key.get(o.key.as_str()) {
+            rep.mapped += 1;
+            if r.size >= 0 && r.size as u64 != o.size {
+                rep.size_mismatches.push(SizeMismatch {
+                    key: o.key.clone(),
+                    db_size: r.size,
+                    bucket_size: o.size,
+                });
+            }
+        } else if o.key.starts_with("thumbs/") {
+            rep.thumbnails += 1;
+            if !thumb_refs.contains(o.key.as_str()) {
+                rep.dangling_thumbnails.push(o.key.clone());
+            }
+        } else if o.key.starts_with("quarantine/") {
+            rep.quarantine_unmapped.push(entry());
+        } else if let Some(p) = LEGACY_PREFIXES.iter().find(|p| o.key.starts_with(**p)) {
+            *rep.legacy.entry((*p).to_string()).or_insert(0) += 1;
+        } else {
+            rep.orphans.push(entry());
+        }
+    }
+    for r in &rows {
+        if !in_bucket.contains_key(r.object_key.as_str()) {
+            rep.missing.push(r.name.clone());
+        }
+        match &r.thumb_key {
+            Some(t) if !in_bucket.contains_key(t.as_str()) => {
+                rep.missing_thumbnails.push(r.name.clone());
+            }
+            None if !r.quarantined
+                && content_type::native_thumbnail(&guess_type(&r.object_key)) =>
+            {
+                rep.files_without_thumbnail += 1;
+            }
+            _ => {}
+        }
+    }
+
+    repair(db, &bucket, opts, &rows, &mut rep).await?;
+    db.meta_set(
+        REPORT_KEY.into(),
+        serde_json::to_string(&rep).map_err(AppError::internal)?,
+    )
+    .await?;
+    Ok(rep)
+}
+
+fn guess_type(key: &str) -> String {
+    crate::domain::naming::clean_extension(key)
+        .and_then(|e| content_type::guess_from_ext(&e))
+        .unwrap_or("application/octet-stream")
+        .to_string()
+}
+
+async fn repair(
+    db: &Db,
+    bucket: &Arc<Bucket>,
+    opts: &Options,
+    rows: &[crate::db::ObjectRow],
+    rep: &mut Report,
+) -> AppResult<()> {
+    let verb = if opts.dry_run { "would" } else { "did" };
+    let t = now();
+    if opts.mark_missing {
+        let missing: HashSet<&str> = rep.missing.iter().map(String::as_str).collect();
+        for r in rows {
+            let want = if missing.contains(r.name.as_str()) {
+                "missing"
+            } else {
+                "ok"
+            };
+            if r.status != want {
+                rep.actions
+                    .push(format!("{verb} mark {} as {want}", r.name));
+                if !opts.dry_run {
+                    db.file_set_status(r.name.clone(), want.into(), t).await?;
+                }
+            }
+        }
+    }
+    if let Some(owner) = opts.adopt_owner {
+        for o in &rep.orphans {
+            rep.actions.push(format!("{verb} adopt {}", o.key));
+            if opts.dry_run {
+                continue;
+            }
+            let b = bucket.clone();
+            let k = o.key.clone();
+            let head = web::block(move || b.head(&k)).await??;
+            let ct = head
+                .and_then(|h| h.content_type)
+                .map_or_else(|| guess_type(&o.key), |c| content_type::essence(&c));
+            let original = o.key.rsplit('/').next().unwrap_or(&o.key).to_string();
+            db.file_insert(NewFile {
+                name: o.key.clone(),
+                object_key: o.key.clone(),
+                user_id: owner,
+                original,
+                content_type: ct,
+                size: o.size as i64,
+                sha256: None,
+                delete_token_hash: None,
+                thumb_key: None,
+                quarantined: false,
+                source: "adopted".into(),
+                created_at: crate::util::parse_datetime(&o.last_modified).unwrap_or(t),
+            })
+            .await?;
+        }
+    }
+    if opts.delete_orphans {
+        let mut keys: Vec<String> = if opts.adopt_owner.is_some() {
+            Vec::new()
+        } else {
+            rep.orphans.iter().map(|o| o.key.clone()).collect()
+        };
+        if opts.include_legacy {
+            let b = bucket.clone();
+            let all = web::block(move || b.list_all()).await??;
+            keys.extend(
+                all.into_iter()
+                    .map(|o| o.key)
+                    .filter(|k| LEGACY_PREFIXES.iter().any(|p| k.starts_with(p))),
+            );
+        }
+        for k in keys {
+            rep.actions.push(format!("{verb} delete object {k}"));
+            if !opts.dry_run {
+                let b = bucket.clone();
+                web::block(move || b.delete(&k)).await??;
+            }
+        }
+    }
+    if opts.fix_thumbs {
+        for k in rep.dangling_thumbnails.clone() {
+            rep.actions
+                .push(format!("{verb} delete dangling thumbnail {k}"));
+            if !opts.dry_run {
+                let b = bucket.clone();
+                web::block(move || b.delete(&k)).await??;
+            }
+        }
+        for name in rep.missing_thumbnails.clone() {
+            rep.actions
+                .push(format!("{verb} clear missing thumbnail of {name}"));
+            if !opts.dry_run {
+                db.file_set_thumb(name, None).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Human-readable summary for the CLI.
+pub fn summary(rep: &Report) -> String {
+    let mut s = format!(
+        "bucket objects: {}\ndb files: {}\nmapped: {}\nmissing objects: {}\nsize mismatches: {}\n\
+         orphans: {}\nthumbnails: {} (dangling {}, missing {}, files without: {})\n\
+         unmapped quarantine objects: {}\n",
+        rep.bucket_objects,
+        rep.db_files,
+        rep.mapped,
+        rep.missing.len(),
+        rep.size_mismatches.len(),
+        rep.orphans.len(),
+        rep.thumbnails,
+        rep.dangling_thumbnails.len(),
+        rep.missing_thumbnails.len(),
+        rep.files_without_thumbnail,
+        rep.quarantine_unmapped.len(),
+    );
+    for (p, n) in &rep.legacy {
+        s.push_str(&format!(
+            "legacy {p}: {n} object(s) (old chibisafe v7 copies, safe to clean up)\n"
+        ));
+    }
+    if let Some(v) = &rep.versions
+        && (v.noncurrent_versions > 0 || v.delete_markers > 0)
+    {
+        s.push_str(&format!(
+            "WARNING: bucket keeps old versions ({} non-current, {} delete markers in a sample of {}).\n  \
+             Deleted files are only hidden. Set the B2 lifecycle rule to \"Keep only the last version\".\n",
+            v.noncurrent_versions, v.delete_markers, v.sampled
+        ));
+    }
+    for m in rep.missing.iter().take(20) {
+        s.push_str(&format!("  missing: {m}\n"));
+    }
+    for o in rep.orphans.iter().take(20) {
+        s.push_str(&format!("  orphan: {} ({} bytes)\n", o.key, o.size));
+    }
+    for a in &rep.actions {
+        s.push_str(&format!("  {a}\n"));
+    }
+    s.push_str(if rep.is_clean() {
+        "result: clean\n"
+    } else {
+        "result: problems found\n"
+    });
+    s
+}

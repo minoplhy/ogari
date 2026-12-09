@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="{{BASE}}">
+<title>Delete file · OGARI</title>
+<link rel="stylesheet" href="static/css/style.css?v={{VERSION}}">
+<script src="static/js/app.js?v={{VERSION}}" defer></script>
+<script src="static/js/delete.js?v={{VERSION}}" defer></script>
+</head>
+<body data-page="delete">
+<main class="narrow">
+  <h1>Delete file</h1>
+  <div id="error" class="msg error" hidden></div>
+  <div id="card" class="card stack" hidden>
+    <div id="preview" class="thumb"></div>
+    <dl class="kv"><dt>Name</dt><dd id="name"></dd><dt>Original</dt><dd id="original"></dd><dt>Size</dt><dd id="size"></dd></dl>
+    <button id="confirm" class="danger" type="button">Delete permanently</button>
+  </div>
+  <div id="done" class="msg ok" hidden>The file was deleted.</div>
+</main>
+</body>
+</html>

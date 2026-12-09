@@ -1,0 +1,31 @@
+# Build output
+/target
+
+# Runtime data (SQLite DB, temp uploads, lock file); never commit
+/data
+/data-dev
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Local notes
+/artifacts
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Claude Code local settings
+.claude/settings.local.json

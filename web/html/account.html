@@ -1,0 +1,66 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="{{BASE}}">
+<title>Account · OGARI</title>
+<link rel="stylesheet" href="static/css/style.css?v={{VERSION}}">
+<script src="static/js/app.js?v={{VERSION}}" defer></script>
+<script src="static/js/account.js?v={{VERSION}}" defer></script>
+</head>
+<body data-page="account">
+<header class="top">
+  <a class="brand" href="files">OGARI</a>
+  <nav>
+    <a href="files">Files</a>
+    <a href="links">Links</a>
+    <a href="account">Account</a>
+    <a href="users" class="admin-only" hidden>Users</a>
+    <a href="storage" class="admin-only" hidden>Storage</a>
+  </nav>
+  <span class="who" id="who"></span>
+  <button id="logout" class="ghost small" type="button">Log out</button>
+</header>
+<main>
+  <h1>Account</h1>
+  <div id="notice" class="msg" hidden></div>
+  <section class="card">
+    <h2>Storage</h2>
+    <div id="usage" class="small"></div>
+    <div class="meter"><span id="meter"></span></div>
+  </section>
+  <section class="card">
+    <h2>ShareX</h2>
+    <p class="muted small">Each download creates a new API key just for that config.</p>
+    <div class="row">
+      <button id="sxFiles" type="button">Download file uploader (.sxcu)</button>
+      <button id="sxLinks" class="ghost" type="button">Download URL shortener (.sxcu)</button>
+    </div>
+  </section>
+  <section class="card">
+    <h2>API keys</h2>
+    <div id="newKey" hidden><p class="small">Copy this key now — it will not be shown again:</p><code id="newKeyValue" class="secret"></code></div>
+    <form id="keyForm" class="row">
+      <input id="keyLabel" class="grow" type="text" placeholder="Label (e.g. laptop script)" maxlength="100">
+      <button type="submit">Create key</button>
+    </form>
+    <div class="table-wrap"><table><thead><tr><th>Label</th><th>Created</th><th>Last used</th><th></th></tr></thead><tbody id="keys"></tbody></table></div>
+  </section>
+  <section class="card" id="idSection" hidden>
+    <h2>Single sign-on</h2>
+    <div class="table-wrap"><table><thead><tr><th>Provider</th><th>Account</th><th>Last login</th><th></th></tr></thead><tbody id="identities"></tbody></table></div>
+    <div id="linkButtons" class="row"></div>
+  </section>
+  <section class="card" id="pwSection">
+    <h2>Change password</h2>
+    <form id="pwForm" class="stack narrow">
+      <div><label for="current">Current password</label><input id="current" type="password" autocomplete="current-password"></div>
+      <div><label for="new">New password</label><input id="new" type="password" autocomplete="new-password" minlength="10" required></div>
+      <button type="submit">Change password</button>
+    </form>
+  </section>
+</main>
+</body>
+</html>

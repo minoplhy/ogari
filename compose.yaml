@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+# Both ports are bound to localhost only: put your reverse proxy (Caddy/nginx) in front.
+#   panel     → 127.0.0.1:4567  (e.g. cbs.example.com/ or xx.com/ogaripanel/)
+#   shortener → 127.0.0.1:4568  (e.g. yyy.example.com/cd/)
+services:
+  ogari:
+    build: .
+    image: ogari:local
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:4567:4567"
+      - "127.0.0.1:4568:4568"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
