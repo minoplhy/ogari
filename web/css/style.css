@@ -130,7 +130,14 @@ th, td { text-align: left; padding: .45rem .5rem; border-bottom: 1px solid var(-
 th { color: var(--muted); font-weight: 600; }
 td.url { max-width: 28rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.pager { display: flex; gap: .5rem; align-items: center; justify-content: center; margin-top: 1rem; }
+.pager { display: flex; flex-wrap: wrap; gap: .25rem; align-items: center; justify-content: center; margin-top: 1rem; }
+.pager .pg { min-width: 2.2rem; padding: .35rem .5rem; text-align: center; border-radius: 6px; border: 1px solid var(--border); text-decoration: none; color: inherit; }
+.pager a.pg:hover { border-color: var(--accent); }
+.pager .pg.current { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.pager .pg.gap { border-color: transparent; min-width: 1rem; padding-inline: .1rem; }
+.pager .pg.disabled { opacity: .4; }
+.pager .jump { width: 5.5rem; margin-left: .5rem; }
+#perPage { width: auto; }
 .toast {
   position: fixed; right: 1rem; bottom: 1rem; max-width: 22rem; padding: .6rem .8rem; border-radius: 6px;
   background: var(--panel); border: 1px solid var(--border); box-shadow: 0 4px 16px rgba(0,0,0,.15);

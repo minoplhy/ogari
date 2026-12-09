@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT
 'use strict';
 (async () => {
-  const { api, el, toast, copy, pager, debounce } = OGARI;
-  await OGARI.init();
+  const { api, el, toast, copy, listView } = OGARI;
+  const me = await OGARI.init();
   const rows = document.getElementById('rows');
   const search = document.getElementById('search');
   const all = document.getElementById('all');
-  let page = 1;
 
   function row(l) {
     return el('tr', {},
@@ -20,14 +19,14 @@
         el('button', { class: 'ghost small', type: 'button', onclick: () => remove(l), text: 'Delete' })));
   }
 
+  let seq = 0;
   async function load() {
-    const q = new URLSearchParams({ page, per_page: 50 });
-    if (search.value.trim()) q.set('q', search.value.trim());
-    if (all.checked) q.set('all', '1');
+    const mine = ++seq;
     try {
-      const r = await api('GET', 'api/links?' + q);
+      const r = await api('GET', 'api/links?' + view.query());
+      if (mine !== seq || !view.settle(r)) return; // a newer request superseded this one
       rows.replaceChildren(...r.items.map(row));
-      pager(document.getElementById('pager'), r.page, r.per_page, r.total, (p) => { page = p; load(); });
+      view.pager(document.getElementById('pager'), r);
     } catch (e) { toast(e.message, 'error'); }
   }
 
@@ -56,10 +55,14 @@
         el('button', { class: 'ghost small', type: 'button', onclick: () => copy(l.shortUrl), text: 'Copy' }));
       res.hidden = false;
       ev.target.reset();
-      page = 1; load();
+      view.first(); load();
     } catch (e) { toast(e.message, 'error'); }
   });
-  search.addEventListener('input', debounce(() => { page = 1; load(); }, 300));
-  all.addEventListener('change', () => { page = 1; load(); });
+  // Page, page size, search and "All users" live in the URL (?page=&per_page=&q=&all=).
+  const view = listView({
+    per: 50, key: 'ogari.links.perPage', admin: me.user.is_admin,
+    search, all, perSelect: document.getElementById('perPage'),
+    top: rows.closest('.card'), load,
+  });
   load();
 })();

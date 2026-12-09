@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 'use strict';
 (async () => {
-  const { api, el, toast, fmtBytes, fmtDate, copy, pager, debounce } = OGARI;
+  const { api, el, toast, fmtBytes, fmtDate, copy, listView } = OGARI;
   const me = await OGARI.init();
   const grid = document.getElementById('grid');
   const search = document.getElementById('search');
@@ -9,8 +9,6 @@
   const selectAll = document.getElementById('selectAll');
   const delBtn = document.getElementById('deleteSelected');
   const selected = new Set();
-  let page = 1;
-  const perPage = 48;
 
   function showQuota(q) {
     const box = document.getElementById('quota');
@@ -59,12 +57,7 @@
   let prefetchCtl = null;
   const prefetched = new Map();
 
-  function listUrl(p) {
-    const q = new URLSearchParams({ page: p, per_page: perPage });
-    if (search.value.trim()) q.set('q', search.value.trim());
-    if (all.checked) q.set('all', '1');
-    return 'api/files?' + q;
-  }
+  function listUrl(p) { return 'api/files?' + view.query(p); }
 
   function cancelThumbs() {
     grid.querySelectorAll('img').forEach((img) => img.removeAttribute('src'));
@@ -73,12 +66,12 @@
   function render(r) {
     grid.replaceChildren(...r.items.map(tile));
     document.getElementById('count').textContent = r.total + ' file' + (r.total === 1 ? '' : 's');
-    pager(document.getElementById('pager'), r.page, r.per_page, r.total, (p) => { page = p; load(); });
+    view.pager(document.getElementById('pager'), r);
     selectAll.checked = false;
   }
 
   async function load() {
-    const url = listUrl(page);
+    const url = listUrl();
     if (listCtl) listCtl.abort();
     if (prefetchCtl) { prefetchCtl.abort(); prefetchCtl = null; }
     cancelThumbs();
@@ -99,6 +92,7 @@
     }
     if (ctl !== listCtl) return;
     grid.classList.remove('loading');
+    if (!view.settle(r)) return;
     render(r);
     if (r.page * r.per_page < r.total) {
       const next = listUrl(r.page + 1);
@@ -344,7 +338,7 @@
   async function uploadAll(files) {
     const list = Array.from(files);
     for (let i = 0; i < list.length; i += 3) await Promise.all(list.slice(i, i + 3).map(upload));
-    page = 1; refresh(); refreshQuota();
+    view.first(); refresh(); refreshQuota();
   }
 
   const drop = document.getElementById('drop');
@@ -360,8 +354,6 @@
     const files = Array.from(e.clipboardData.items).filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter(Boolean);
     if (files.length) uploadAll(files);
   });
-  search.addEventListener('input', debounce(() => { page = 1; load(); }, 300));
-  all.addEventListener('change', () => { page = 1; load(); });
   selectAll.addEventListener('change', () => {
     grid.querySelectorAll('.tile input[type=checkbox]').forEach((cb) => {
       cb.checked = selectAll.checked;
@@ -369,5 +361,11 @@
     });
   });
   delBtn.addEventListener('click', () => remove(Array.from(selected)));
+  // Page, page size, search and "All users" live in the URL (?page=&per_page=&q=&all=).
+  const view = listView({
+    per: 48, key: 'ogari.files.perPage', admin: me.user.is_admin,
+    search, all, perSelect: document.getElementById('perPage'),
+    top: document.getElementById('count'), load,
+  });
   load();
 })();

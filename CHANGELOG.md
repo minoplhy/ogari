@@ -17,6 +17,10 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
   are refused (`400 bad_image`).
 
 ### Added
+- Files and Links pages keep their place in the URL (`?page=&per_page=&q=&all=`): refresh,
+  Back/Forward and shared links land on the exact page. Page size is selectable
+  (24/48/96/192, remembered per browser), and the pager is numbered with real links and a
+  "go to page" box.
 - Thumbnails honour EXIF orientation (phone photos are no longer sideways).
 - Edit files from the dashboard (and API): rename the download name, regenerate the
   thumbnail, and for admins quarantine or release. Moves are crash-safe.
