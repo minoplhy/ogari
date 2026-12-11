@@ -1,0 +1,53 @@
+<div class="pagehead">
+  <h1>Files</h1>
+  <span class="count" id="count"></span>
+</div>
+
+<section class="upload" id="drop" aria-label="Upload files">
+  <span class="ico" data-icon="upload"></span>
+  <div class="txt">
+    <strong class="droptext">Drop files here or paste from the clipboard</strong>
+    <div class="note inline-list">
+      <span id="quota"></span>
+      <span id="privacy" hidden>Location and camera data are removed from photos.</span>
+    </div>
+    <div class="meter" id="quotaMeter" hidden><span></span></div>
+  </div>
+  <button class="btn" type="button" id="pick"><span data-icon="upload"></span>Upload files</button>
+</section>
+<ul id="progress" class="progress" aria-label="Uploads" aria-live="polite"></ul>
+
+<div class="toolbar">
+  <div class="search">
+    <label for="search" class="sr-only">Search files</label>
+    <span data-icon="search"></span>
+    <input id="search" type="search" placeholder="Search files" autocomplete="off">
+  </div>
+  <div class="opts">
+    <div class="seg" role="group" aria-label="View">
+      <button type="button" data-view="grid" aria-pressed="true" aria-label="Gallery view"><span data-icon="grid"></span></button>
+      <button type="button" data-view="list" aria-pressed="false" aria-label="List view"><span data-icon="list"></span></button>
+    </div>
+    <div class="seg" role="group" aria-label="Tile size">
+      <button type="button" data-density="s" aria-pressed="false" aria-label="Small tiles">S</button>
+      <button type="button" data-density="m" aria-pressed="true" aria-label="Medium tiles">M</button>
+      <button type="button" data-density="l" aria-pressed="false" aria-label="Large tiles">L</button>
+    </div>
+    <label for="perPage" class="sr-only">Items per page</label>
+    <select id="perPage"></select>
+    <label class="chip admin-only" hidden>
+      <input id="all" type="checkbox"><span data-icon="users"></span>All users
+    </label>
+    <button class="chip" type="button" id="selectPage"><span data-icon="check"></span>Select page</button>
+  </div>
+</div>
+
+<ul id="grid" class="grid d-m" aria-label="Files"></ul>
+<nav id="pager" class="pager"></nav>
+
+<!-- Moved into the bottom dock by script. -->
+<div class="selbar" id="selbar" role="region" aria-label="Selection" hidden>
+  <span class="n" id="selCount" aria-live="polite"></span>
+  <button class="btn quiet" type="button" id="selClear">Clear</button>
+  <button class="btn danger" type="button" id="deleteSelected"><span data-icon="trash"></span>Delete</button>
+</div>

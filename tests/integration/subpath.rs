@@ -17,9 +17,9 @@ fn check_panel_under_subpath(app: &super::harness::TestApp) {
     let page = raw.get("ogaripanel/files");
     assert_eq!(page.status, 200);
     assert!(page.text().contains("<base href=\"/ogaripanel/\">"));
-    assert_eq!(raw.get("ogaripanel/static/js/app.js").status, 200);
+    assert_eq!(raw.get("ogaripanel/static/js/boot.js").status, 200);
     assert_eq!(
-        raw.get("static/js/app.js").status,
+        raw.get("static/js/boot.js").status,
         404,
         "nothing is served from the root"
     );

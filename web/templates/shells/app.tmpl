@@ -1,0 +1,21 @@
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <a class="brand" href="files"><span class="mark" data-icon="cloud"></span>OGARI</a>
+  <nav aria-label="Main">
+    <a href="files"><span data-icon="grid"></span>Files</a>
+    <a href="links"><span data-icon="link"></span>Links</a>
+    <a href="account"><span data-icon="user"></span>Account</a>
+    <a href="users" class="admin-only" hidden><span data-icon="users"></span>Users</a>
+    <a href="storage" class="admin-only" hidden><span data-icon="db"></span>Storage</a>
+  </nav>
+  <span class="who" id="who"></span>
+  <button id="logout" class="btn quiet" type="button"><span data-icon="logout"></span>Log out</button>
+</header>
+
+<main id="main" tabindex="-1">
+{{CONTENT}}
+</main>
+
+<!-- Bottom dock: page bars (e.g. selection) and the phone tab bar are added by script. -->
+<div class="dock"></div>

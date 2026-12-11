@@ -146,7 +146,18 @@ fn auth_csrf_and_uploads() {
     assert_eq!(page.header("x-content-type-options").unwrap(), "nosniff");
     assert_eq!(page.header("x-frame-options").unwrap(), "DENY");
     assert!(page.text().contains("<base href=\"/\">"));
-    assert_eq!(c.get("static/js/app.js").status, 200);
+    assert_eq!(c.get("static/js/boot.js").status, 200);
+    // Pages load assets from static/<version>/…, which is cached as immutable; the
+    // modules' relative imports inherit the version.
+    let html = page.text();
+    let at = html.find("static/").unwrap() + "static/".len();
+    let entry = c.get(&format!(
+        "static/{}/js/pages/files/main.js",
+        &html[at..at + 12]
+    ));
+    assert_eq!(entry.status, 200);
+    assert!(entry.header("cache-control").unwrap().contains("immutable"));
+    assert!(html.contains("<title>Files - OGARI</title>"));
 
     // Bulk delete removes objects and thumbnails.
     let r = c
@@ -431,7 +442,7 @@ fn short_links_on_their_own_port() {
     // Port separation: the shortener knows nothing about the panel and vice versa.
     assert_eq!(short.get("api/health").status, 404);
     assert_eq!(short.get("login").status, 404);
-    assert_eq!(short.get("static/js/app.js").status, 404);
+    assert_eq!(short.get("static/js/boot.js").status, 404);
     assert_eq!(short.get("").status, 200);
     assert_eq!(c.get("my-link").status, 404);
 

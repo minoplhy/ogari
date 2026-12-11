@@ -1,0 +1,13 @@
+{
+  "// note": "Editor-only: lets VS Code type-check the front end from its JSDoc (// @ts-check). Not embedded or served.",
+  "compilerOptions": {
+    "checkJs": true,
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "strict": false,
+    "noEmit": true
+  },
+  "include": ["js/**/*.js"]
+}

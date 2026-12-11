@@ -9,7 +9,7 @@
 //! profile** (so colours don't shift). Everything is streamed, so huge files never sit
 //! in memory. Formats are recognised by their magic bytes; other files are left alone.
 //!
-//! `web/js/strip.js` does the same in the browser for direct uploads and must stay
+//! `web/js/core/strip.js` does the same in the browser for direct uploads and must stay
 //! byte-identical in its output.
 
 use std::fs::File;

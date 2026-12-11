@@ -19,7 +19,7 @@ pub fn configure(c: &mut web::ServiceConfig) {
 async fn page(s: web::Data<State>) -> HttpResponse {
     assets::html(
         StatusCode::OK,
-        assets::render(assets::DELETE_PAGE, &s.cfg.base_url.path),
+        assets::render(assets::delete_page(), &s.cfg.base_url.path),
     )
 }
 

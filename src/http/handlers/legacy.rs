@@ -28,6 +28,6 @@ pub async fn fallback(req: HttpRequest, s: web::Data<State>) -> HttpResponse {
     }
     assets::html(
         StatusCode::NOT_FOUND,
-        assets::render(assets::NOT_FOUND_PAGE, &s.cfg.base_url.path),
+        assets::render(assets::not_found_page(), &s.cfg.base_url.path),
     )
 }

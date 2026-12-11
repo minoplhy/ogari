@@ -1,0 +1,14 @@
+<div class="pagehead">
+  <h1>Storage health</h1>
+  <p class="muted">
+    Compares every object in the bucket with the database. The check is read-only;
+    repairs are done with <code>ogari reconcile</code>.
+  </p>
+</div>
+
+<div class="row">
+  <button id="run" class="btn" type="button"><span data-icon="refresh"></span><span id="runLabel">Run check now</span></button>
+  <span id="when" class="muted small" aria-live="polite"></span>
+</div>
+<div id="uploads"></div>
+<div id="result" aria-live="polite"></div>

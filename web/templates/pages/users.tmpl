@@ -1,0 +1,29 @@
+<div class="pagehead">
+  <h1>Users</h1>
+  <span class="count" id="count"></span>
+</div>
+
+<form id="create" class="card form-grid users">
+  <div>
+    <label for="username">New username</label>
+    <input id="username" type="text" pattern="[A-Za-z0-9_.\-]{1,64}" required
+           title="Letters, digits, . - and _ (up to 64)"
+           autocapitalize="off" autocomplete="off" spellcheck="false">
+  </div>
+  <label class="check"><input id="isAdmin" type="checkbox"> Administrator</label>
+  <button class="btn" type="submit"><span data-icon="user"></span>Create user</button>
+</form>
+<div id="secret" class="msg ok" role="status" hidden></div>
+
+<div class="card flush">
+  <table class="rtable">
+    <thead>
+      <tr><th>User</th><th>Usage</th><th>Quota</th><th>Login</th><th>Flags</th><th><span class="sr-only">Actions</span></th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+<p class="muted small" id="quotaHelp">
+  Quota: leave empty for the instance default (<span id="defQuota"></span>), 0 for unlimited,
+  or a size like 10G or 500M. Changes save when you leave the field.
+</p>

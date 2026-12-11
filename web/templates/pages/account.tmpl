@@ -1,0 +1,68 @@
+<div class="pagehead">
+  <h1>Account</h1>
+</div>
+<div id="notice" class="msg" role="status" hidden></div>
+
+<section class="card" aria-labelledby="hStorage">
+  <h2 id="hStorage">Storage</h2>
+  <div id="usage" class="small"></div>
+  <div class="meter" id="meter" aria-labelledby="hStorage" hidden><span></span></div>
+</section>
+
+<section class="card" aria-labelledby="hSharex">
+  <h2 id="hSharex">ShareX</h2>
+  <p class="muted small">Each download creates a new API key just for that config.</p>
+  <div class="row">
+    <button id="sxFiles" class="btn" type="button"><span data-icon="download"></span>File uploader (.sxcu)</button>
+    <button id="sxLinks" class="btn ghost" type="button"><span data-icon="download"></span>URL shortener (.sxcu)</button>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="hKeys">
+  <h2 id="hKeys">API keys</h2>
+  <div id="newKey" class="msg warn" role="status" hidden></div>
+  <form id="keyForm" class="form-grid key">
+    <div>
+      <label for="keyLabel">Label</label>
+      <input id="keyLabel" type="text" placeholder="e.g. laptop script" maxlength="100" autocomplete="off">
+    </div>
+    <button class="btn" type="submit"><span data-icon="key"></span>Create key</button>
+  </form>
+  <div class="table-wrap" id="keysWrap" hidden>
+    <table class="rtable" aria-labelledby="hKeys">
+      <thead>
+        <tr><th>Label</th><th>Created</th><th>Last used</th><th><span class="sr-only">Actions</span></th></tr>
+      </thead>
+      <tbody id="keys"></tbody>
+    </table>
+  </div>
+</section>
+
+<section class="card" id="idSection" aria-labelledby="hSso" hidden>
+  <h2 id="hSso">Single sign-on</h2>
+  <div class="table-wrap">
+    <table class="rtable" aria-labelledby="hSso">
+      <thead>
+        <tr><th>Provider</th><th>Account</th><th>Last login</th><th><span class="sr-only">Actions</span></th></tr>
+      </thead>
+      <tbody id="identities"></tbody>
+    </table>
+  </div>
+  <div id="linkButtons" class="row"></div>
+</section>
+
+<section class="card" id="pwSection" aria-labelledby="hPw">
+  <h2 id="hPw">Change password</h2>
+  <form id="pwForm" class="stack narrow">
+    <div>
+      <label for="current">Current password</label>
+      <input id="current" type="password" autocomplete="current-password">
+    </div>
+    <div>
+      <label for="new">New password</label>
+      <input id="new" type="password" autocomplete="new-password" minlength="10" required aria-describedby="newHint">
+      <span class="hint" id="newHint">At least 10 characters.</span>
+    </div>
+    <button class="btn" type="submit"><span data-icon="lock"></span>Change password</button>
+  </form>
+</section>

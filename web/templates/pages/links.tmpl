@@ -1,0 +1,44 @@
+<div class="pagehead">
+  <h1>Links</h1>
+  <span class="count" id="count"></span>
+</div>
+
+<form id="create" class="card form-grid links">
+  <div>
+    <label for="url">Long URL</label>
+    <input id="url" type="url" placeholder="https://…" required autocomplete="off">
+  </div>
+  <div>
+    <label for="slug">Custom slug <span class="muted">(optional)</span></label>
+    <input id="slug" type="text" placeholder="my-link" pattern="[a-z0-9_\-]{1,64}"
+           title="Lowercase letters, digits, - and _ (up to 64)"
+           autocapitalize="off" autocomplete="off" spellcheck="false">
+  </div>
+  <button class="btn" type="submit"><span data-icon="link"></span>Shorten</button>
+</form>
+<div id="result" class="msg ok" role="status" hidden></div>
+
+<div class="toolbar">
+  <div class="search">
+    <label for="search" class="sr-only">Search links</label>
+    <span data-icon="search"></span>
+    <input id="search" type="search" placeholder="Search slug or URL" autocomplete="off">
+  </div>
+  <div class="opts">
+    <label for="perPage" class="sr-only">Items per page</label>
+    <select id="perPage"></select>
+    <label class="chip admin-only" hidden>
+      <input id="all" type="checkbox"><span data-icon="users"></span>All users
+    </label>
+  </div>
+</div>
+
+<div class="card flush" id="tableCard">
+  <table class="rtable">
+    <thead>
+      <tr><th>Short link</th><th>Destination</th><th>Hits</th><th>Owner</th><th><span class="sr-only">Actions</span></th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+<nav id="pager" class="pager"></nav>

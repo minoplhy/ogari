@@ -10,7 +10,7 @@ use crate::services::State;
 pub fn configure(c: &mut web::ServiceConfig) {
     c.route("/", web::get().to(index))
         .route("/static/{path:.*}", web::get().to(static_file));
-    for (name, tpl) in assets::PAGES {
+    for (name, tpl) in assets::pages() {
         c.route(
             &format!("/{name}"),
             web::get().to(move |s: web::Data<State>| async move {
@@ -30,7 +30,7 @@ async fn static_file(path: web::Path<String>, s: web::Data<State>) -> HttpRespon
     assets::static_response(&path).unwrap_or_else(|| {
         assets::html(
             StatusCode::NOT_FOUND,
-            assets::render(assets::NOT_FOUND_PAGE, &s.cfg.base_url.path),
+            assets::render(assets::not_found_page(), &s.cfg.base_url.path),
         )
     })
 }

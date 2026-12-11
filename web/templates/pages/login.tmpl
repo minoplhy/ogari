@@ -1,0 +1,19 @@
+<h1>Log in</h1>
+<div id="error" class="msg error" role="alert" hidden></div>
+
+<form id="form">
+  <div>
+    <label for="username">Username</label>
+    <input id="username" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" required>
+  </div>
+  <div>
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+  </div>
+  <button class="btn" type="submit">Log in</button>
+</form>
+
+<div id="providers" hidden>
+  <div class="divider" id="providersDivider">or continue with</div>
+  <div class="providers" id="providerList"></div>
+</div>
