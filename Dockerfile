@@ -19,7 +19,7 @@ RUN cargo build --release --locked \
 
 # Variant with ffmpeg. Same binary, same user, same layout; ffmpeg runs only to extract
 # one frame per thumbnail (60 s timeout).
-FROM alpine:3.22 AS ffmpeg
+FROM alpine:3.24 AS ffmpeg
 RUN apk add --no-cache ffmpeg
 COPY --from=build /ogari /ogari
 COPY --from=build --chown=1000:1000 /data-skel /data
